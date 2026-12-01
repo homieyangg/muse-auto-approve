@@ -428,11 +428,13 @@ async function approve(node, buttons, card, key, onceOnly) {
     // The card's waiting rows, and every row of its approval id: read under another key (a preview without its policy,
     // say), that row's input is not this card's, so the allowed row offers nothing
     const replaced = shared.log.filter(e => (e.key === key && e.result === 'pending') || sameApproval(e, card));
+    // A waiting row of the key written for another approval id is not this card's input either
     const carried = carriedInput(replaced, allReads);
-    if (replaced.some(e => e.key !== key) && carried.waitingInput) carried.inputChanged = true;
-    const entry = { ts: Date.now(), key, host: card.host, chat: card.chat, title: card.title, action: card.action, ...logEvidence(shared.evidence), site: card.site, result: 'allowed', kind, ...carried };
+    if (replaced.some(e => e.key !== key || (e.approvalId || '') !== (card.approvalId || '')) && carried.waitingInput) carried.inputChanged = true;
+    const conflictsWith = [...new Set(replaced.flatMap(e => e.conflictsWith || []))];
+    const entry = { ts: Date.now(), key, host: card.host, chat: card.chat, title: card.title, action: card.action, ...logEvidence(shared.evidence), site: card.site, result: 'allowed', kind, ...carried, ...(conflictsWith.length && { conflictsWith }) };
     const log = shared.log.filter(e => !replaced.includes(e));
-    const patch = { log: [entry, ...log].slice(0, AAM.LOG_LIMIT), approvals: data.approvals + 1 };
+    const patch = { log: AAM.markConflicts([entry, ...log]).slice(0, AAM.LOG_LIMIT), approvals: data.approvals + 1 };
     if (onceOnly) patch.allowOnce = data.allowOnce.filter(k => k !== key);
     return patch;
   });
@@ -465,7 +467,7 @@ function freshlyMarked(node) {
 function releaseRefused(node, buttons, key, onceOnly, evidence, held, reads) {
   updateLocal({ log: [] }, data => {
     const log = held ? markInputChanged(data.log, key, reads).map(e => (e.key === key && e.result === 'pending' ? { ...e, result: 'handled' } : e)) : data.log;
-    return { log: shareEvidence(log, { key, ...evidence }).log };
+    return { log: AAM.markConflicts(shareEvidence(log, { key, ...evidence }).log) };
   });
   handledAt.delete(node);
   handledKeys.delete(key);
@@ -572,14 +574,25 @@ function recordWaitingChanges(added, gone, refreshed = []) {
       const shared = shareEvidence(log, w);
       log = shared.log;
       // Another tab already lists this key; the Waiting list shows the earliest card of a key, so its row stays the one
-      // row, marked if this tab reads the card differently
+      // row, marked if this tab reads the card differently or reads another approval (a tab that closed left the row)
       if (log.some(e => e.key === w.key && e.result === 'pending')) {
-        log = markInputChanged(log, w.key, [w]);
+        log = reuseWaitingRow(markInputChanged(log, w.key, [w]), w);
         continue;
       }
       fresh.push({ ts: Date.now(), key: w.key, host: w.host, chat: w.chat, title: w.title, action: w.action, ...logEvidence(shared.evidence), site: w.site, result: 'pending', waitingInput: ruleInput(w), ...(w.inputChanged && { inputChanged: true }) });
     }
-    return { log: [...fresh, ...log].slice(0, AAM.LOG_LIMIT), dismissed: data.dismissed.filter(k => waitingState.has(k)) };
+    return { log: AAM.markConflicts([...fresh, ...log]).slice(0, AAM.LOG_LIMIT), dismissed: data.dismissed.filter(k => waitingState.has(k)) };
+  });
+}
+
+// A key's waiting row read for another approval id is never reused silently: it is marked changed, takes a purchase the
+// read saw, and names the read's approval id so that approval's own rows are marked too (AAM.markConflicts)
+function reuseWaitingRow(log, w) {
+  const id = w.approvalId || '';
+  return log.map(e => {
+    if (e.key !== w.key || e.result !== 'pending' || (e.approvalId || '') === id) return e;
+    const conflictsWith = id ? [...new Set([...(e.conflictsWith || []), id])] : e.conflictsWith;
+    return { ...e, inputChanged: true, ...(w.purchase === true && { purchase: true }), ...(conflictsWith && { conflictsWith }) };
   });
 }
 

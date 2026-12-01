@@ -1057,7 +1057,7 @@ test('a card that reappears under its key with another title: only the newest ro
   }
 });
 
-test('a pending row reused by a later purchase card of its key saves only its permission type, and the purchase is never clicked', async () => {
+test('a pending row reused by a later purchase card of its key (another approval id) is marked a changed purchase and offers nothing', async () => {
   // Tab A lists the card, then closes while it waits: its row stays pending
   withHooks();
   actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
@@ -1073,11 +1073,10 @@ test('a pending row reused by a later purchase card of its key saves only its pe
   tabB.ctx.scan();
   await settle();
   const log = tabB.store.local.log;
-  assert.deepEqual(Array.from(log, e => [e.result, e.approvalId, e.purchase]), [['pending', 'appr-test-95', false]]);
-  assert.deepEqual(offeredIn(log), [log[0]]);
-  const plan = AAT.trustPlan(AAM.SETTINGS_DEFAULTS, log[0], 'any');
-  permissionOnly(plan, PUBLISH, []);
-  Object.assign(vm.runInContext('settings', tabB.ctx), plan.patch);
+  assert.deepEqual(Array.from(log, e => [e.result, e.approvalId, e.purchase, e.inputChanged, plain(e.conflictsWith)]), [['pending', 'appr-test-95', true, true, ['appr-test-99']]]);
+  assert.deepEqual(offeredIn(log), []);
+  // A permission-type rule saved some other way still never clicks the purchase
+  Object.assign(vm.runInContext('settings', tabB.ctx), { actions: [{ id: 'p1', title: '', policy: PUBLISH, chats: [], on: true }] });
   tabB.ctx.scan();
   await settle();
   assert.equal(bought.buttons[0].clicks, 0);
@@ -1092,7 +1091,7 @@ test('a pending row reused by a later purchase card of its key saves only its pe
   assert.deepEqual(offeredIn(tabC.store.local.log), []);
 });
 
-test('a card whose policy changes while it waits: each row saves only its own permission type; once clicked, none offers', async () => {
+test('a card whose policy changes while it waits: both rows of its approval id are marked and offer nothing, before or after the click', async () => {
   withHooks();
   const { card, buttons } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
   const loaded = loadContent();
@@ -1103,15 +1102,8 @@ test('a card whose policy changes while it waits: each row saves only its own pe
   await settle();
   let log = loaded.store.local.log;
   assert.deepEqual(Array.from(log, e => [e.key, e.result, e.waitingInput.policy]), [[`${SHARE}|Chat A`, 'pending', SHARE], [`${PUBLISH}|Chat A`, 'handled', PUBLISH]]);
-  for (const row of offeredIn(log)) {
-    const own = row.waitingInput.policy;
-    const other = own === PUBLISH ? SHARE : PUBLISH;
-    const plan = AAT.trustPlan(AAM.SETTINGS_DEFAULTS, row, 'any');
-    permissionOnly(plan, own, []);
-    const after = { ...AAM.SETTINGS_DEFAULTS, ...plan.patch };
-    assert.equal(AAM.isTrusted(after, { host: '', chat: 'Chat A', action: 'Publish draft', policy: other, site: '' }), false);
-  }
-  assert.equal(offeredIn(log).length, 2);
+  assert.deepEqual(Array.from(log, e => [e.approvalId, e.inputChanged]), [['appr-test-95', true], ['appr-test-95', true]]);
+  assert.deepEqual(offeredIn(log), []);
   vm.runInContext(`allowOnce = ${JSON.stringify([`${SHARE}|Chat A`])}`, loaded.ctx);
   loaded.ctx.scan();
   await settle();
@@ -1134,4 +1126,119 @@ test('linking a policy to an old title-only rule never touches a rule without a 
   loaded.ctx.scan();
   await settle();
   assert.deepEqual(plain(loaded.store.sync.actions), [actions[0], actions[1], { ...actions[2], policy: PUBLISH }]);
+});
+
+// Codex round 1 (item 330): evidence conflicts are kept per approval id, for good
+
+test('a pending row reused by a card of its key with another approval id is marked, even when that card is no purchase', async () => {
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const tabA = loadContent();
+  tabA.ctx.scan();
+  await settle();
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { id: 'appr-test-99', policy: PUBLISH });
+  const tabB = loadContent();
+  tabB.store.local = tabA.store.local;
+  tabB.ctx.scan();
+  await settle();
+  const log = tabB.store.local.log;
+  assert.deepEqual(Array.from(log, e => [e.approvalId, e.purchase, e.inputChanged, plain(e.conflictsWith)]), [['appr-test-95', false, true, ['appr-test-99']]]);
+  assert.deepEqual(offeredIn(log), []);
+});
+
+test('the other approval\'s own row, written once the reused row is gone, inherits the conflict', async () => {
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const tabA = loadContent();
+  tabA.ctx.scan();
+  await settle();
+  withHooks();
+  const other = actionCardEl('Publish draft? This task is from Chat A.', { id: 'appr-test-99', policy: PUBLISH });
+  const tabB = loadContent();
+  tabB.store.local = tabA.store.local;
+  tabB.ctx.scan();
+  await settle();
+  // The card leaves tab B (the reused row turns handled), then comes back: tab B writes the approval's own row
+  doc.body.children.splice(doc.body.children.indexOf(other.card), 1);
+  tabB.ctx.scan();
+  await settle();
+  doc.body.append(other.card);
+  tabB.ctx.scan();
+  await settle();
+  const log = tabB.store.local.log;
+  assert.deepEqual(Array.from(log, e => [e.approvalId, e.result, e.inputChanged]), [['appr-test-99', 'pending', true], ['appr-test-95', 'handled', true]]);
+  assert.deepEqual(offeredIn(log), []);
+});
+
+test('two tabs that read one approval differently: the mark survives tab B hiding the card and showing it again', async () => {
+  const tabs = [];
+  for (const title of ['Publish draft', 'Share document']) {
+    withHooks();
+    const el = actionCardEl(`${title}? This task is from Chat A.`, { policy: PUBLISH });
+    const loaded = loadContent();
+    if (tabs.length) loaded.store.local = tabs[0].loaded.store.local;
+    loaded.ctx.scan();
+    await settle();
+    tabs.push({ loaded, el });
+  }
+  const [, b] = tabs;
+  assert.deepEqual(Array.from(b.loaded.store.local.log, e => [e.result, e.inputChanged]), [['pending', true]]);
+  doc.body.children.splice(doc.body.children.indexOf(b.el.card), 1);
+  b.loaded.ctx.scan();
+  await settle();
+  doc.body.append(b.el.card);
+  b.loaded.ctx.scan();
+  await settle();
+  const log = b.loaded.store.local.log;
+  assert.deepEqual(Array.from(log, e => [e.result, e.waitingInput.action, e.inputChanged]), [['pending', 'Share document', true], ['handled', 'Publish draft', true]]);
+  assert.deepEqual(offeredIn(log), []);
+});
+
+test('a click refused on a purchase re-read makes every row of that approval id a purchase, under any key', async () => {
+  makeDocument();
+  let marks = 0;
+  let refuse = false;
+  fakeBridge(el => { if (refuse && ++marks === 2) el.setAttribute('data-maa-purchase', '1'); });
+  const buttons = postCard();
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  const [row] = loaded.store.local.log;
+  // The same approval logged earlier under another key (a preview read without its policy, say)
+  const elsewhere = { ...row, key: 'Post to Example|Chat A', policy: '', waitingInput: { ...row.waitingInput, key: 'Post to Example|Chat A', policy: '' }, result: 'handled', ts: row.ts - 1 };
+  loaded.store.local.log = [row, elsewhere];
+  const [item] = Array.from(loaded.reports.filter(r => r.type === 'pending').at(-1).items);
+  const settings = vm.runInContext('settings', loaded.ctx);
+  Object.assign(settings, AAM.ruleChange(settings, item, 'action'));
+  refuse = true;
+  loaded.ctx.scan();
+  await settle();
+  assert.equal(buttons[0].clicks, 0);
+  assert.deepEqual(Array.from(loaded.store.local.log, e => [e.key, e.result, e.purchase, e.inputChanged]), [
+    [row.key, 'handled', true, true],
+    ['Post to Example|Chat A', 'handled', true, true],
+  ]);
+});
+
+test('markConflicts: rows of one approval id that disagree are all marked; agreeing rows are left as they are', () => {
+  const input = { key: 'p|A', host: '', chat: 'A', action: 'Post', policy: 'p', site: '' };
+  const base = { approvalId: 'x', key: 'p|A', host: '', action: 'Post', policy: 'p', site: '', purchase: false, waitingInput: input };
+  const same = [{ ...base, result: 'pending' }, { ...base, result: 'handled' }, { ...base, approvalId: 'y', key: 'q|A', policy: 'q' }];
+  assert.equal(AAM.markConflicts(same), same);
+  const cases = {
+    key: { key: 'q|A' }, policy: { policy: 'q' }, site: { site: 'b.example' }, action: { action: 'Share' }, host: { host: 'a.example' },
+    purchase: { purchase: true }, input: { waitingInput: { ...input, action: 'Share' } }, marked: { inputChanged: true },
+  };
+  for (const [what, diff] of Object.entries(cases)) {
+    const out = AAM.markConflicts([{ ...base }, { ...base, ...diff }, { ...base, approvalId: 'y' }]);
+    assert.deepEqual(out.map(e => !!e.inputChanged), [true, true, false], what);
+    assert.deepEqual(out.map(e => e.purchase), what === 'purchase' ? [true, true, false] : [false, false, false], what);
+  }
+  // Rows without an approval id are never grouped
+  const loose = [{ ...base, approvalId: '' }, { ...base, approvalId: '', key: 'q|A' }];
+  assert.equal(AAM.markConflicts(loose), loose);
+  // A row naming another approval in conflictsWith marks that approval's rows
+  const named = AAM.markConflicts([{ ...base, inputChanged: true, conflictsWith: ['y'] }, { ...base, approvalId: 'y' }, { ...base, approvalId: 'z' }]);
+  assert.deepEqual(named.map(e => !!e.inputChanged), [true, true, false]);
 });

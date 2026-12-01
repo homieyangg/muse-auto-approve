@@ -232,6 +232,39 @@ const AAM = (() => {
     return null;
   }
 
+  // What log rows of one approval id must agree on. waitingInput is compared as a whole when both rows have one
+  const CONFLICT_FIELDS = ['key', 'host', 'action', 'policy', 'site'];
+  const bought = e => e.purchase === true;
+
+  function rowsDisagree(a, b) {
+    if (CONFLICT_FIELDS.some(f => (a[f] || '') !== (b[f] || '')) || bought(a) !== bought(b)) return true;
+    return !!a.waitingInput && !!b.waitingInput && JSON.stringify(a.waitingInput) !== JSON.stringify(b.waitingInput);
+  }
+
+  // Conflicts are kept per approval id, for good, across keys and tabs: when log rows of one approval id disagree on the
+  // card, or one of them is marked changed (or names that id in conflictsWith, a row another approval's read reused), every
+  // row of that id is marked inputChanged; a purchase on one of them makes all of them purchases. Applied to the whole log
+  // by every writer of log rows. Returns the same array when nothing changes
+  function markConflicts(log) {
+    const byId = new Map();
+    for (const e of log) if (e.approvalId) byId.set(e.approvalId, [...(byId.get(e.approvalId) || []), e]);
+    const changed = new Set(log.flatMap(e => e.conflictsWith || []));
+    const purchases = new Set();
+    for (const [id, rows] of byId) {
+      if (rows.some(e => e.inputChanged || rowsDisagree(e, rows[0]))) changed.add(id);
+      if (rows.some(bought)) purchases.add(id);
+    }
+    let touched = false;
+    const out = log.map(e => {
+      const mark = !!e.approvalId && changed.has(e.approvalId) && !e.inputChanged;
+      const buy = purchases.has(e.approvalId) && !bought(e);
+      if (!mark && !buy) return e;
+      touched = true;
+      return { ...e, ...(mark && { inputChanged: true }), ...(buy && { purchase: true }) };
+    });
+    return touched ? out : log;
+  }
+
   function addChatRule(chats, name) {
     if (chats.some(c => c.name === name)) return chats.map(c => (c.name === name ? { ...c, on: true } : c));
     return [...chats, { id: newId(), name, on: true }];
@@ -312,7 +345,7 @@ const AAM = (() => {
     return cur[0] !== prev[0] || cur[1] !== prev[1];
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;

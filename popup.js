@@ -186,7 +186,7 @@ async function allowPending(item, scope) {
 async function dismissPending(item) {
   resolved.add(item.key);
   render();
-  const log = local.log.map(e => (e.key === item.key && e.result === 'pending' ? { ...e, result: 'skipped' } : e));
+  const log = AAM.markConflicts(local.log.map(e => (e.key === item.key && e.result === 'pending' ? { ...e, result: 'skipped' } : e)));
   await chrome.storage.local.set({ dismissed: [...new Set([...local.dismissed, item.key])], log });
 }
 

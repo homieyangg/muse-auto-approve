@@ -428,7 +428,7 @@ test('a row from an unknown chat offers Any chat only; known chats get both', ()
   assert.equal(AAT.trustPlan(settingsWith(), card('website', 'Chat A').row, 'once'), null);
 });
 
-test('the popup shows the scope buttons, the action note only on action and upload rows, and Cancel', async () => {
+test('the popup shows the scope buttons, the action note on action rows, the upload note on upload rows, and Cancel', async () => {
   for (const kind of KINDS) {
     const { row } = card(kind, 'Chat A');
     const env = pageEnv({ log: [row] });
@@ -437,7 +437,8 @@ test('the popup shows the scope buttons, the action note only on action and uplo
     const all = walk(env.rows());
     assert.equal(buttonsIn(env.rows(), 'Any chat').length, 1);
     assert.equal(buttonsIn(env.rows(), 'Only Chat A').length, 1);
-    assert.equal(all.some(e => e.textContent === EN.trustActionNote.message), kind !== 'website', kind);
+    assert.equal(all.some(e => e.textContent === EN.trustActionNote.message), kind === 'action', kind);
+    assert.equal(all.some(e => e.textContent === EN.trustUploadNote.message), kind === 'upload', kind);
     await buttonsIn(env.rows(), 'Cancel')[0].click();
     assert.equal(buttonsIn(env.rows(), 'Any chat').length, 0);
     assert.equal(env.writes.length, 0);
@@ -691,12 +692,25 @@ test('permission-type rules are labelled in the Settings actions list and detail
   }
 });
 
-test('the action note under the scope buttons is the permission-type note in every locale', async () => {
+test('the note under the scope buttons is the permission-type note (the upload one on upload rows) in every locale', async () => {
   for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
-    const { row } = card('action', 'Chat A');
-    const env = pageEnv({ log: [row], messages });
-    await flush();
-    await buttonsIn(env.rows(), messages.trust.message)[0].click();
-    assert.ok(walk(env.rows()).some(e => e.textContent === messages.trustActionNote.message), locale);
+    for (const [kind, key] of [['action', 'trustActionNote'], ['upload', 'trustUploadNote']]) {
+      const { row } = card(kind, 'Chat A');
+      const env = pageEnv({ log: [row], messages });
+      await flush();
+      await buttonsIn(env.rows(), messages.trust.message)[0].click();
+      assert.ok(walk(env.rows()).some(e => e.textContent === messages[key].message), `${locale} ${kind}`);
+    }
   }
+});
+
+test('Skip in the popup applies the per-approval conflict check to the log it writes', async () => {
+  const { row } = card('action', 'Chat A');
+  const other = { ...row, key: 'Post to Example|Chat A', policy: '', result: 'handled', ts: 500 };
+  const env = pageEnv({ log: [{ ...row, result: 'pending' }, other] });
+  await flush();
+  await env.run('dismissPending')({ key: row.key });
+  await flush();
+  assert.deepEqual(env.store.local.log.map(e => [e.result, e.inputChanged]), [['skipped', true], ['handled', true]]);
+  assert.equal(AAT.offers(settingsWith(), env.store.local.log).size, 0);
 });
