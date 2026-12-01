@@ -462,7 +462,16 @@
     "message": "キャンセル"
   },
   "trustActionNote": {
-    "message": "「承認待ち」で選んだときと同じです。同じタイトルまたは同じ権限タイプのアクションが自動で許可されます。"
+    "message": "権限タイプだけを保存します。以降、同じ権限タイプのカードはタイトルに関係なく自動で許可されます。"
+  },
+  "permissionType": {
+    "message": "権限タイプ：$1"
+  },
+  "permissionTypeUpload": {
+    "message": "$1 へのアップロード・権限タイプ：$2"
+  },
+  "permissionTypeUploadWithSub": {
+    "message": "$1 とサブドメインへのアップロード・権限タイプ：$2"
   },
   "unreadableNoticeOne": {
     "message": "1 件の承認カードを読み取れなかったため、カード本文で判定します。"

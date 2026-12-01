@@ -769,7 +769,7 @@ const lastPending = loaded => Array.from(loaded.reports.filter(r => r.type === '
 const offeredRow = (log, row) => AAT.offers(AAM.SETTINGS_DEFAULTS, log).has(row);
 const PUBLISH = 'connector.example.publish';
 
-test('a waiting row freezes the Waiting-list input, the allowed row carries it, and Trust saves the Waiting rule', async () => {
+test('a waiting row freezes the Waiting-list input, the allowed row carries it, and Trust saves its permission type', async () => {
   withHooks();
   const { buttons } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
   const loaded = loadContent();
@@ -787,10 +787,10 @@ test('a waiting row freezes the Waiting-list input, the allowed row carries it, 
   assert.deepEqual(plain(log[0].waitingInput), plain(pending.waitingInput));
   assert.equal(log[0].inputChanged, undefined);
   assert.equal(offeredRow(log, log[0]), true);
-  for (const [pick, scope] of [['any', 'action'], ['only', 'actionChat']]) {
+  // The rule is the permission type of what Waiting showed, in the picked chats
+  for (const [pick, chats] of [['any', []], ['only', ['Chat A']]]) {
     const activity = AAT.trustPlan(AAM.SETTINGS_DEFAULTS, log[0], pick).patch;
-    const waiting = AAM.ruleChange(AAM.SETTINGS_DEFAULTS, item, scope);
-    assert.deepEqual(plain(activity).actions.map(({ id, ...r }) => r), plain(waiting).actions.map(({ id, ...r }) => r), pick);
+    assert.deepEqual(plain(activity).actions.map(({ id, ...r }) => r), [{ title: '', policy: item.policy, chats, on: true }], pick);
   }
 });
 
@@ -949,14 +949,13 @@ test('two tabs with one key keep one waiting row, the earliest card the Waiting 
   assert.equal(AAT.offers(AAM.SETTINGS_DEFAULTS, log).size, 0);
 });
 
-test('two tabs that read one card alike offer Trust with the Waiting list\'s rule for it', async () => {
+test('two tabs that read one card alike offer Trust with the permission-type rule of the card the Waiting list shows', async () => {
   const { log, waiting } = await twoTabs('Publish draft', 'Publish draft');
   assert.deepEqual(Array.from(log, e => [e.result, e.inputChanged]), [['pending', undefined]]);
   assert.equal(offeredRow(log, log[0]), true);
-  for (const [pick, scope] of [['any', 'action'], ['only', 'actionChat']]) {
+  for (const [pick, chats] of [['any', []], ['only', [waiting[0].chat]]]) {
     const activity = AAT.trustPlan(AAM.SETTINGS_DEFAULTS, log[0], pick).patch;
-    const fromWaiting = AAM.ruleChange(AAM.SETTINGS_DEFAULTS, waiting[0], scope);
-    assert.deepEqual(plain(activity).actions.map(({ id, ...r }) => r), plain(fromWaiting).actions.map(({ id, ...r }) => r), pick);
+    assert.deepEqual(plain(activity).actions.map(({ id, ...r }) => r), [{ title: '', policy: waiting[0].policy, chats, on: true }], pick);
   }
 });
 
@@ -1023,4 +1022,116 @@ test('an approval read under one key in waiting and clicked under another logs o
   const rows = ofApproval();
   assert.deepEqual(Array.from(rows, e => [e.key, e.result, e.inputChanged]), [['connector.example.post.create|Chat A', 'allowed', true]]);
   assert.equal(offeredRow(loaded.store.local.log, rows[0]), false);
+});
+
+// Item 330: action rows save the permission type only. Whatever row of a card offers Trust, the rule covers that row's own
+// permission type, and purchase or changed rows get no button
+
+const SHARE = 'connector.example.share';
+const ruleOf = plan => plain(plan.change.after);
+const permissionOnly = (plan, policy, chats) => assert.deepEqual((({ id, ...r }) => r)(ruleOf(plan)), { title: '', policy, chats, on: true });
+const offeredIn = log => Array.from(log.filter(e => AAT.offers(AAM.SETTINGS_DEFAULTS, log).has(e)));
+
+test('a card that reappears under its key with another title: only the newest row offers, with its permission type', async () => {
+  withHooks();
+  const first = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  doc.body.children.splice(doc.body.children.indexOf(first.card), 1);
+  loaded.ctx.scan();
+  await settle();
+  actionCardEl('Share document? This task is from Chat A.', { id: 'appr-test-98', policy: PUBLISH });
+  loaded.ctx.scan();
+  await settle();
+  const log = loaded.store.local.log;
+  assert.deepEqual(Array.from(log, e => [e.result, e.waitingInput.action]), [['pending', 'Share document'], ['handled', 'Publish draft']]);
+  assert.deepEqual(offeredIn(log), [log[0]]);
+  for (const [pick, chats] of [['any', []], ['only', ['Chat A']]]) {
+    const plan = AAT.trustPlan(AAM.SETTINGS_DEFAULTS, log[0], pick);
+    permissionOnly(plan, PUBLISH, chats);
+    const after = { ...AAM.SETTINGS_DEFAULTS, ...plan.patch };
+    // Either title with this permission type is covered; the title alone covers nothing
+    assert.equal(AAM.isTrusted(after, { host: '', chat: 'Chat A', action: 'Publish draft', policy: PUBLISH, site: '' }), true);
+    assert.equal(AAM.isTrusted(after, { host: '', chat: 'Chat A', action: 'Share document', policy: SHARE, site: '' }), false);
+  }
+});
+
+test('a pending row reused by a later purchase card of its key saves only its permission type, and the purchase is never clicked', async () => {
+  // Tab A lists the card, then closes while it waits: its row stays pending
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const tabA = loadContent();
+  tabA.ctx.scan();
+  await settle();
+  // Tab B shows a purchase card with the same key and another approval id; it reuses the row
+  withHooks();
+  const bought = actionCardEl('Publish draft? This task is from Chat A.', { id: 'appr-test-99', policy: PUBLISH });
+  bought.card.setAttribute('data-maa-purchase', '1');
+  const tabB = loadContent();
+  tabB.store.local = tabA.store.local;
+  tabB.ctx.scan();
+  await settle();
+  const log = tabB.store.local.log;
+  assert.deepEqual(Array.from(log, e => [e.result, e.approvalId, e.purchase]), [['pending', 'appr-test-95', false]]);
+  assert.deepEqual(offeredIn(log), [log[0]]);
+  const plan = AAT.trustPlan(AAM.SETTINGS_DEFAULTS, log[0], 'any');
+  permissionOnly(plan, PUBLISH, []);
+  Object.assign(vm.runInContext('settings', tabB.ctx), plan.patch);
+  tabB.ctx.scan();
+  await settle();
+  assert.equal(bought.buttons[0].clicks, 0);
+  // A purchase card's own row offers nothing
+  withHooks();
+  const alone = actionCardEl('Publish draft? This task is from Chat A.', { id: 'appr-test-99', policy: PUBLISH });
+  alone.card.setAttribute('data-maa-purchase', '1');
+  const tabC = loadContent();
+  tabC.ctx.scan();
+  await settle();
+  assert.deepEqual(Array.from(tabC.store.local.log, e => [e.result, e.purchase]), [['pending', true]]);
+  assert.deepEqual(offeredIn(tabC.store.local.log), []);
+});
+
+test('a card whose policy changes while it waits: each row saves only its own permission type; once clicked, none offers', async () => {
+  withHooks();
+  const { card, buttons } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  card.setAttribute('data-maa-policy', SHARE);
+  loaded.ctx.scan();
+  await settle();
+  let log = loaded.store.local.log;
+  assert.deepEqual(Array.from(log, e => [e.key, e.result, e.waitingInput.policy]), [[`${SHARE}|Chat A`, 'pending', SHARE], [`${PUBLISH}|Chat A`, 'handled', PUBLISH]]);
+  for (const row of offeredIn(log)) {
+    const own = row.waitingInput.policy;
+    const other = own === PUBLISH ? SHARE : PUBLISH;
+    const plan = AAT.trustPlan(AAM.SETTINGS_DEFAULTS, row, 'any');
+    permissionOnly(plan, own, []);
+    const after = { ...AAM.SETTINGS_DEFAULTS, ...plan.patch };
+    assert.equal(AAM.isTrusted(after, { host: '', chat: 'Chat A', action: 'Publish draft', policy: other, site: '' }), false);
+  }
+  assert.equal(offeredIn(log).length, 2);
+  vm.runInContext(`allowOnce = ${JSON.stringify([`${SHARE}|Chat A`])}`, loaded.ctx);
+  loaded.ctx.scan();
+  await settle();
+  assert.equal(buttons[0].clicks, 1);
+  log = loaded.store.local.log;
+  assert.deepEqual(Array.from(log, e => [e.key, e.result, e.inputChanged]), [[`${SHARE}|Chat A`, 'allowed', true]]);
+  assert.deepEqual(offeredIn(log), []);
+});
+
+test('linking a policy to an old title-only rule never touches a rule without a title', async () => {
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  actionCardEl('? This task is from Chat A.', { id: 'appr-test-98', policy: SHARE });
+  const actions = [
+    { id: 'p1', title: '', policy: 'connector.example.other', chats: [], on: true },
+    { id: 'b1', title: '', chats: [], on: true },
+    { id: 'a1', title: 'Publish draft', chats: [], on: true },
+  ];
+  const loaded = loadContent({ actions });
+  loaded.ctx.scan();
+  await settle();
+  assert.deepEqual(plain(loaded.store.sync.actions), [actions[0], actions[1], { ...actions[2], policy: PUBLISH }]);
 });

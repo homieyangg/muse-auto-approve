@@ -216,7 +216,7 @@ function renderSites() {
 
 function renderActions() {
   const rows = settings.actions.map(action => row(
-    label(action),
+    AAM.actionLabel(action, t) || t('fromUnknown'),
     action.chats.length ? t('onlyChats', action.chats.join(sep())) : t('anyChat'),
     !action.on,
     () => saveSettings({ actions: settings.actions.filter(a => a.id !== action.id) }),

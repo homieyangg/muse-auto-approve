@@ -1,8 +1,9 @@
 'use strict';
 
-// "Trust" on a recent-activity row: which rows offer it, and undoing the one rule a click changed. The rule itself is
-// AAM.ruleChange on the input content.js froze when the card was listed in Waiting (entry.waitingInput), so it is the rule
-// the Waiting list showed for that card; saving goes through the page's saveSettings
+// "Trust" on a recent-activity row: which rows offer it, and undoing the one rule a click changed. The rule comes from the
+// input content.js froze when the card was listed in Waiting (entry.waitingInput). A website row saves the Waiting list's
+// site rule for that card (AAM.ruleChange); an action or upload row saves a rule with no title, which matches its
+// permission type (and an upload's exact site) only. Saving goes through the page's saveSettings
 const AAT = (() => {
   const aam = typeof AAM !== 'undefined' ? AAM : require('./shared.js');
 
@@ -33,14 +34,16 @@ const AAT = (() => {
   const listOf = input => (input.host ? 'sites' : 'actions');
   const duplicateIds = rules => new Set(rules.map(r => r.id)).size !== rules.length;
 
-  // Rows logged before 1.5.0 have no purchase field and stay without the button. The input needs a host (website) or an
-  // action title (action, upload), and an upload its site, so no site-less upload rule is ever saved
+  // Only rows muse's data read as no purchase (rows logged before 1.5.0, and reads without data, have no purchase: false),
+  // whose reads never disagreed. An action or upload row also needs its approval id and its permission type, the same on
+  // the row and the input, an action title for the rule to match the card by, and an upload its site, so no site-less
+  // upload rule is ever saved
   function eligible(entry) {
-    if (!Object.prototype.hasOwnProperty.call(entry, 'purchase')) return false;
     const input = rowInput(entry);
-    if (!input || entry.purchase === true || aam.isPurchase(entry) || aam.isPurchase(input)) return false;
-    if (input.policy === aam.UPLOAD_POLICY && !input.site) return false;
-    return !!(input.host || input.action);
+    if (!input || entry.mixed || entry.purchase !== false || aam.isPurchase(entry) || aam.isPurchase(input)) return false;
+    if (input.host) return true;
+    if (!input.action || !input.policy || input.policy !== entry.policy || !entry.approvalId) return false;
+    return input.policy !== aam.UPLOAD_POLICY || (!!input.site && input.site === entry.site);
   }
 
   // Whether the card would be clicked without asking today: the guard's mode rule (Allow everything covers websites and
@@ -50,9 +53,36 @@ const AAT = (() => {
     return (settings.mode === 'all' && !!(input.host || input.site || settings.includeActions)) || aam.isTrusted(settings, input);
   }
 
-  // A list with duplicate ids (an imported file, say) can't tie Undo to one rule, so it gets no button
+  // The patch for one scope: the Waiting list's site rule, or the permission-type rule (title '', policy, upload site,
+  // chats [] or [chat])
+  function rulePatch(settings, input, scope) {
+    if (input.host) return aam.ruleChange(settings, input, scope);
+    const chat = scope === 'actionChat' ? input.chat : '';
+    return { actions: aam.addActionRule(settings.actions || [], '', { chat, policy: input.policy, site: input.site }) };
+  }
+
+  const canon = rule => JSON.stringify(Object.keys(rule).sort().map(k => [k, rule[k]]));
+
+  // The settings patch for a scope and the record of the one rule it changed (prev null when it added the rule).
+  // change is null only if the patch changed no rule
+  function planFor(settings, input, scope, key) {
+    const patch = rulePatch(settings, input, scope);
+    const list = listOf(input);
+    const before = settings[list] || [];
+    const after = patch[list];
+    if (duplicateIds(after)) return null;
+    const i = after.findIndex((rule, j) => !before[j] || canon(before[j]) !== canon(rule));
+    const change = i < 0 ? null : { key, list, id: after[i].id, prev: before[i] || null, after: after[i] };
+    return { patch, change };
+  }
+
+  // A list with duplicate ids (an imported file, say) can't tie Undo to one rule, so it gets no button. Nor does a row whose
+  // "Any chat" would change no rule
   function trustable(settings, entry) {
-    return eligible(entry) && !covered(settings, entry) && !duplicateIds(settings[listOf(rowInput(entry))] || []);
+    if (!eligible(entry) || covered(settings, entry)) return false;
+    const input = rowInput(entry);
+    if (duplicateIds(settings[listOf(input)] || [])) return false;
+    return !!planFor(settings, input, scopeOf(input, 'any'), entry.key)?.change;
   }
 
   // Newest first; only the newest entry of each card gets the button
@@ -67,23 +97,12 @@ const AAT = (() => {
     return out;
   }
 
-  const canon = rule => JSON.stringify(Object.keys(rule).sort().map(k => [k, rule[k]]));
-
-  // The settings patch for a pick and the record of the one rule it changed (prev null when it added the rule), or null
-  // when the row offers nothing for this pick. change is null only if the patch changed no rule
+  // The plan for a pick, or null when the row offers nothing for it
   function trustPlan(settings, entry, pick) {
     if (!trustable(settings, entry)) return null;
     const input = rowInput(entry);
     const scope = scopeOf(input, pick);
-    if (!scope) return null;
-    const patch = aam.ruleChange(settings, input, scope);
-    const list = listOf(input);
-    const before = settings[list] || [];
-    const after = patch[list];
-    if (duplicateIds(after)) return null;
-    const i = after.findIndex((rule, j) => !before[j] || canon(before[j]) !== canon(rule));
-    const change = i < 0 ? null : { key: entry.key, list, id: after[i].id, prev: before[i] || null, after: after[i] };
-    return { patch, change };
+    return scope ? planFor(settings, input, scope, entry.key) : null;
   }
 
   // The inverse of one trust click, only while that rule is still exactly as the click left it; null otherwise

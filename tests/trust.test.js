@@ -78,6 +78,13 @@ const START = {
 const settingsWith = (patch = {}) => ({ ...structuredClone(AAM.SETTINGS_DEFAULTS), ...structuredClone(patch) });
 const waitingScope = (row, pick) => (row.host ? (pick === 'only' ? 'siteChat' : 'site') : (pick === 'only' ? 'actionChat' : 'action'));
 
+// What Trust on an action or upload row saves: a rule with no title, for the row's permission type (and upload site) in
+// the picked chats. With none of these to merge into, every START fixture just gains it
+const permissionRule = (row, pick, id = 'NEW') => ({
+  id, title: '', policy: row.waitingInput.policy, ...(row.waitingInput.site && { site: row.waitingInput.site }),
+  chats: pick === 'only' ? [row.chat] : [], on: true,
+});
+
 // Rule ids made by the click are random; any id not in the starting settings reads as NEW
 function normalize(patch, start) {
   const known = new Set([...(start.sites || []), ...(start.actions || []), ...(start.chats || [])].map(r => r.id));
@@ -109,7 +116,7 @@ const walk = el => [el, ...(el.children || []).flatMap(c => (typeof c === 'objec
 const buttonsIn = (el, text) => walk(el).filter(e => e.tag === 'button' && e.textContent === text);
 
 // Loads a page (popup.js or options.js) with the given sources; sync.set calls are recorded and fire onChanged, as Chrome does
-function pageEnv({ page = 'popup.js', sources = null, sync = {}, log = [] } = {}) {
+function pageEnv({ page = 'popup.js', sources = null, sync = {}, log = [], messages = EN } = {}) {
   const elements = new Map();
   const $ = sel => {
     if (!elements.has(sel)) elements.set(sel, fakeElement());
@@ -131,7 +138,7 @@ function pageEnv({ page = 'popup.js', sources = null, sync = {}, log = [] } = {}
     code: 'en', LANGUAGES: [{ code: 'en', label: 'English' }],
     load: () => Promise.resolve(),
     t(key, ...subs) {
-      let text = EN[key]?.message ?? key;
+      let text = messages[key]?.message ?? key;
       subs.forEach((sub, i) => { text = text.split(`$${i + 1}`).join(String(sub)); });
       return text;
     },
@@ -194,9 +201,9 @@ async function activityPatch(start, row, pick, page = 'popup.js') {
   return env.writes;
 }
 
-test('the patch from Trust on a row equals the Waiting list\'s for the same card and scope, in the popup and Settings', async () => {
+test('the patch from Trust on a website row equals the Waiting list\'s for the same card and scope, in the popup and Settings', async () => {
   let compared = 0;
-  for (const kind of KINDS) {
+  for (const kind of ['website']) {
     for (const chat of CHATS) {
       for (const [name, start] of Object.entries(START)) {
         const { item, row } = card(kind, chat);
@@ -215,7 +222,30 @@ test('the patch from Trust on a row equals the Waiting list\'s for the same card
       }
     }
   }
-  assert.equal(compared, KINDS.length * Object.keys(START).length * 3);
+  assert.equal(compared, Object.keys(START).length * 3);
+});
+
+test('Trust on an action or upload row saves the permission-type rule and leaves every other rule as it was, in the popup and Settings', async () => {
+  let compared = 0;
+  for (const kind of ['action', 'upload']) {
+    for (const chat of CHATS) {
+      for (const [name, start] of Object.entries(START)) {
+        const { row } = card(kind, chat);
+        assert.ok(AAT.offers(settingsWith(start), [row]).has(row), `${kind} ${chat} ${name} offers Trust`);
+        for (const pick of AAT.picks(row)) {
+          const what = `${kind} "${chat}" ${name} ${pick}`;
+          const expected = { actions: [...(start.actions || []), permissionRule(row, pick)] };
+          for (const page of ['popup.js', 'options.js']) {
+            const activity = await activityPatch(start, row, pick, page);
+            assert.equal(activity.length, 1, `${what} ${page}`);
+            assert.deepEqual(normalize(activity[0], start), expected, `${what} ${page}`);
+          }
+          compared++;
+        }
+      }
+    }
+  }
+  assert.equal(compared, 2 * Object.keys(START).length * 3);
 });
 
 test('the pure plan matches what the pages write', () => {
@@ -224,7 +254,9 @@ test('the pure plan matches what the pages write', () => {
       const { item, row } = card(kind, 'Chat A');
       for (const pick of ['any', 'only']) {
         const plan = AAT.trustPlan(settingsWith(start), row, pick);
-        const expected = AAM.ruleChange(settingsWith(start), item, waitingScope(row, pick));
+        const expected = kind === 'website'
+          ? AAM.ruleChange(settingsWith(start), item, waitingScope(row, pick))
+          : { actions: AAM.addActionRule(start.actions || [], '', { chat: pick === 'only' ? 'Chat A' : '', policy: item.policy, site: item.site }) };
         assert.deepEqual(normalize(plan.patch, start), normalize(expected, start), `${kind} ${name} ${pick}`);
       }
     }
@@ -280,12 +312,14 @@ test('rows of every result offer Trust while the card would still ask', () => {
   }
 });
 
-test('rows written before 1.5.0 (no purchase field) offer nothing; a 1.5.0 row with an unknown purchase state does', () => {
+test('only rows muse\'s data read as no purchase offer Trust: not rows before 1.5.0, nor an unknown purchase state', () => {
   for (const kind of KINDS) {
     const { row } = card(kind, 'Chat A');
     const { purchase, ...old } = row;
     assert.deepEqual(offered({}, [old]), [false], kind);
-    assert.deepEqual(offered({}, [{ ...row, purchase: null }]), [true], kind);
+    assert.deepEqual(offered({}, [{ ...row, purchase: null }]), [false], kind);
+    assert.deepEqual(offered({}, [{ ...row, purchase: undefined }]), [false], kind);
+    assert.deepEqual(offered({}, [row]), [true], kind);
   }
 });
 
@@ -340,16 +374,15 @@ test('rows with no frozen Waiting-list input, a changed one, or another card\'s 
 });
 
 test('the rule comes from the frozen input, not from what the row logged later', () => {
-  // The row's logged title and policy (merged evidence, the read at the click) differ from what Waiting showed
-  const { item, row } = card('action', 'Chat A');
-  const later = { ...row, title: 'Share document', action: 'Share document', policy: 'connector.example.publish' };
+  // The row's logged title (the read at the click) differs from what Waiting showed; the rule has no title either way
+  const { row } = card('action', 'Chat A');
+  const later = { ...row, title: 'Share document', action: 'Share document' };
   for (const pick of ['any', 'only']) {
     const plan = AAT.trustPlan(settingsWith(), later, pick);
-    const expected = AAM.ruleChange(settingsWith(), item, pick === 'only' ? 'actionChat' : 'action');
-    assert.deepEqual(normalize(plan.patch, {}), normalize(expected, {}), pick);
-    assert.equal(plan.change.after.title, 'Post to Example');
-    assert.equal(plan.change.after.policy, POST);
+    assert.deepEqual(normalize(plan.patch, {}), { actions: [permissionRule(row, pick)] }, pick);
   }
+  // A logged policy that is not the input's offers nothing
+  assert.deepEqual(offered({}, [{ ...row, policy: 'connector.example.publish' }]), [false]);
   // A website row's logged policy never reaches the rule; the input has none
   const site = card('website', 'Chat A').row;
   const plan = AAT.trustPlan(settingsWith(), { ...site, policy: 'connector.example.publish' }, 'any');
@@ -537,4 +570,133 @@ test('isTrusted and canAutoApprove give main\'s answers for cards and settings w
     }
   }
   assert.ok(checked > 100);
+});
+
+// Action and upload rows: the permission-type rule (item 330)
+
+const offersRow = (settings, row) => AAT.offers(settingsWith(settings), [row]).has(row);
+const without = (obj, field) => Object.fromEntries(Object.entries(obj).filter(([k]) => k !== field));
+
+test('an action or upload row offers Trust only with its policy, approval id and an untouched read', () => {
+  for (const kind of ['action', 'upload']) {
+    const { row } = card(kind, 'Chat A');
+    assert.equal(offersRow({}, row), true, kind);
+    const input = row.waitingInput;
+    const noPolicyKey = AAM.cardKey({ ...input, policy: '' });
+    const cases = {
+      'no policy on the row': { ...row, policy: '' },
+      'no policy in the input': { ...row, key: noPolicyKey, waitingInput: { ...input, policy: '', key: noPolicyKey } },
+      'another policy on the row': { ...row, policy: 'connector.example.other' },
+      'no approval id': { ...row, approvalId: '' },
+      'no approval id field': without(row, 'approvalId'),
+      mixed: { ...row, mixed: true },
+      inputChanged: { ...row, inputChanged: true },
+      'purchase true': { ...row, purchase: true },
+      'purchase unknown': { ...row, purchase: null },
+      'purchase wording': { ...row, title: 'Place an order', action: 'Place an order', waitingInput: { ...input, action: 'Place an order' } },
+      'no action title in the input': { ...row, waitingInput: { ...input, action: '' } },
+    };
+    for (const [what, entry] of Object.entries(cases)) {
+      assert.equal(offersRow({}, entry), false, `${kind} ${what}`);
+      for (const pick of ['any', 'only']) assert.equal(AAT.trustPlan(settingsWith(), entry, pick), null, `${kind} ${what} ${pick}`);
+    }
+  }
+  // An upload's site must be the row's own
+  const { row } = card('upload', 'Chat A');
+  assert.equal(offersRow({}, { ...row, site: 'other.example' }), false);
+});
+
+test('a website row needs muse\'s no-purchase answer and an untouched read; its rule is still the Waiting list\'s', () => {
+  const { item, row } = card('website', 'Chat A');
+  assert.equal(offersRow({}, row), true);
+  for (const entry of [{ ...row, purchase: null }, { ...row, purchase: true }, { ...row, mixed: true }, { ...row, inputChanged: true }]) assert.equal(offersRow({}, entry), false);
+  // No approval id or policy is needed for websites
+  assert.equal(offersRow({}, { ...row, approvalId: '', policy: '' }), true);
+  const plan = AAT.trustPlan(settingsWith(), row, 'only');
+  assert.deepEqual(normalize(plan.patch, {}), normalize(AAM.ruleChange(settingsWith(), item, 'siteChat'), {}));
+});
+
+test('an action or upload row offers nothing once its permission type is trusted, or Allow everything covers it', () => {
+  const [action, upload] = ['action', 'upload'].map(kind => card(kind, 'Chat A').row);
+  assert.equal(offersRow({ actions: [rule('p', { title: '', policy: POST })] }, action), false);
+  assert.equal(offersRow({ actions: [rule('p', { title: '', policy: POST, chats: ['Chat A'] })] }, action), false);
+  assert.equal(offersRow({ actions: [rule('p', { title: '', policy: POST, chats: ['Chat B'] })] }, action), true);
+  assert.equal(offersRow({ actions: [rule('p', { title: '', policy: POST, on: false })] }, action), true);
+  assert.equal(offersRow({ actions: [rule('u', { title: '', policy: UPLOAD, site: 'files.b.example' })] }, upload), false);
+  assert.equal(offersRow({ actions: [rule('u', { title: '', policy: UPLOAD, site: 'other.example' })] }, upload), true);
+  // A titled rule covering the card by title covers it too
+  assert.equal(offersRow({ actions: [rule('a', { title: 'Post to Example' })] }, action), false);
+  assert.equal(offersRow({ mode: 'all' }, upload), false);
+  assert.equal(offersRow({ mode: 'all' }, action), true);
+  assert.equal(offersRow({ mode: 'all', includeActions: true }, action), false);
+});
+
+test('the saved rule covers the row\'s own permission type (and upload site) in the picked chats, never a title', () => {
+  for (const kind of ['action', 'upload']) {
+    const { row, item } = card(kind, 'Chat A');
+    for (const pick of ['any', 'only']) {
+      const plan = AAT.trustPlan(settingsWith(), row, pick);
+      const after = settingsWith(plan.patch);
+      assert.deepEqual(normalize(plan.patch, {}), { actions: [permissionRule(row, pick)] }, `${kind} ${pick}`);
+      assert.equal(AAM.isTrusted(after, item), true);
+      // Same title, another policy: not covered
+      assert.equal(AAM.isTrusted(after, { ...item, policy: 'connector.example.other' }), false);
+      // Same policy, another title: covered
+      assert.equal(AAM.isTrusted(after, { ...item, action: 'Something else', title: 'Something else' }), true);
+      assert.equal(AAM.isTrusted(after, { ...item, chat: 'Chat B' }), pick === 'any');
+      if (kind === 'upload') assert.equal(AAM.isTrusted(after, { ...item, site: 'x.files.b.example' }), false);
+    }
+  }
+});
+
+test('Undo of a permission-type click puts back exactly the rule it changed', async () => {
+  const start = { actions: [rule('p1', { title: '', policy: POST, chats: ['Chat B'], on: false }), rule('a1', { title: 'Post to Example', policy: POST, chats: ['Chat B'] })] };
+  const { row } = card('action', 'Chat A');
+  const env = pageEnv({ sync: start, log: [row] });
+  await flush();
+  await activityClick(env, row, 'only');
+  assert.deepEqual(env.store.sync.actions, [rule('p1', { title: '', policy: POST, chats: ['Chat A'] }), start.actions[1]]);
+  await buttonsIn(env.rows(), 'Undo')[0].click();
+  await flush();
+  assert.deepEqual(env.store.sync.actions, start.actions);
+});
+
+const LOCALE_MESSAGES = Object.fromEntries(['en', 'zh_TW', 'zh_CN', 'ja'].map(l => [l, JSON.parse(read(`_locales/${l}/messages.json`))]));
+const PERMISSION_RULES = [
+  rule('p1', { title: '', policy: POST }),
+  rule('u1', { title: '', policy: UPLOAD, site: 'files.b.example', chats: ['Chat A'] }),
+  rule('a1', { title: 'Post to Example', policy: POST, on: false }),
+];
+const label = (messages, key, ...subs) => subs.reduce((text, sub, i) => text.split(`$${i + 1}`).join(sub), messages[key].message);
+const expectedLabels = messages => [label(messages, 'permissionType', POST), label(messages, 'permissionTypeUpload', 'files.b.example', UPLOAD), 'Post to Example'];
+
+test('permission-type rules are labelled in the popup\'s action list in every locale, with no blank row', async () => {
+  for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
+    const env = pageEnv({ sync: { actions: PERMISSION_RULES }, messages });
+    await flush();
+    const rows = env.$('#action-list').children;
+    assert.deepEqual(rows.map(r => r.children[0].textContent), expectedLabels(messages), locale);
+    assert.equal(env.$('#actions-n').textContent, 3, locale);
+  }
+});
+
+test('permission-type rules are labelled in the Settings actions list and detail in every locale', async () => {
+  for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
+    const env = pageEnv({ page: 'options.js', sync: { actions: PERMISSION_RULES }, messages });
+    await flush();
+    const names = env.$('#action-items').children.map(e => walk(e).find(n => n.tag === 'b').textContent);
+    assert.deepEqual(names, expectedLabels(messages), locale);
+    const heading = walk(env.$('#action-detail')).find(n => n.tag === 'b');
+    assert.equal(heading.textContent, names[0], locale);
+  }
+});
+
+test('the action note under the scope buttons is the permission-type note in every locale', async () => {
+  for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
+    const { row } = card('action', 'Chat A');
+    const env = pageEnv({ log: [row], messages });
+    await flush();
+    await buttonsIn(env.rows(), messages.trust.message)[0].click();
+    assert.ok(walk(env.rows()).some(e => e.textContent === messages.trustActionNote.message), locale);
+  }
 });

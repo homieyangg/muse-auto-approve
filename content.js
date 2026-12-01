@@ -349,8 +349,9 @@ function handledElsewhere({ approvalId, surface }, key, now) {
 }
 
 // 舊版信任的動作只記標題；看到同標題的卡就把權限種類補進規則，之後標題寫法不同的批次卡也認得
+// A card without a title never touches a rule: rules without a title are permission-type rules and keep their own policy
 function linkActionPolicy(card) {
-  if (!card.policy || linkedTitles.has(card.action)) return;
+  if (!card.policy || !card.action || linkedTitles.has(card.action)) return;
   if (!settings.actions.some(a => a.title === card.action && !a.policy)) return;
   linkedTitles.add(card.action);
   chrome.storage.sync.get({ actions: [] })

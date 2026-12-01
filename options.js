@@ -278,7 +278,7 @@ function actionEntry(action) {
   const scope = action.site && action.sub ? `${t('subShort')}・${chatScope}` : chatScope;
   const entry = el('div', { className: `entry${action.id === selectedAction ? ' on' : ''}${action.on ? '' : ' off'}` },
     glyph(BOLT),
-    el('div', {}, el('b', { textContent: AAM.cardLabel(action, t) }), el('small', { textContent: scope })),
+    el('div', {}, el('b', { textContent: AAM.actionLabel(action, t) }), el('small', { textContent: scope })),
     toggle(action.on, on => updateAction(action.id, { on })));
   entry.addEventListener('click', e => {
     if (e.target.closest('.sw')) return;
@@ -318,7 +318,9 @@ function uploadSiteFields(action, current) {
 
 function actionStatsText(action) {
   const sameSite = e => !action.site || AAM.hostMatches({ host: action.site, sub: !!action.sub }, e.site || '');
-  const hits = local.log.filter(e => e.result === 'allowed' && e.action === action.title && sameSite(e) && Date.now() - e.ts < WEEK_MS);
+  // A rule without a title counts the action rows of its permission type
+  const sameAction = e => (action.title ? e.action === action.title : !e.host && !!action.policy && e.policy === action.policy);
+  const hits = local.log.filter(e => e.result === 'allowed' && sameAction(e) && sameSite(e) && Date.now() - e.ts < WEEK_MS);
   return hits.length ? t('siteStats', hits.length, I18N.clock(hits[0].ts)) : t('siteStatsNone');
 }
 
@@ -330,7 +332,7 @@ const chatPickKey = action => JSON.stringify([action.chats, [...new Set([...acti
 
 function actionDetail(action) {
   const current = () => settings.actions.find(a => a.id === action.id) || action;
-  const heading = el('b', { textContent: AAM.cardLabel(action, t) });
+  const heading = el('b', { textContent: AAM.actionLabel(action, t) });
   const stats = el('p', { className: 'stats', textContent: actionStatsText(action) });
   const site = action.site ? uploadSiteFields(action, current) : null;
   const remove = el('button', { className: 'btn danger', textContent: t('deleteRule') });
@@ -340,7 +342,7 @@ function actionDetail(action) {
     upload: !!action.site,
     chatKey: chatPickKey(action),
     refresh: rule => {
-      heading.textContent = AAM.cardLabel(rule, t);
+      heading.textContent = AAM.actionLabel(rule, t);
       stats.textContent = actionStatsText(rule);
       site?.refresh(rule);
     },
