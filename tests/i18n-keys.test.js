@@ -15,7 +15,7 @@ const messages = Object.fromEntries(LOCALES.map(locale => [locale, JSON.parse(re
 function usedKeys() {
   const keys = new Set();
   for (const file of ['options.html', 'popup.html', 'welcome.html']) {
-    for (const match of read(file).matchAll(/data-i18n(?:-placeholder|-title)?="([^"]+)"/g)) keys.add(match[1]);
+    for (const match of read(file).matchAll(/data-i18n(?:-placeholder|-title|-aria-label)?="([^"]+)"/g)) keys.add(match[1]);
   }
   for (const file of ['options.js', 'popup.js', 'welcome.js', 'i18n.js', 'trust.js', 'shared.js']) {
     for (const match of read(file).matchAll(/\bt\('([^']+)'/g)) keys.add(match[1]);

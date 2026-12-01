@@ -19,9 +19,9 @@ const EN_MESSAGES = JSON.parse(read('_locales/en/messages.json'));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 test('newsKey formats major and minor version segments', () => {
-  assert.equal(AAM.newsKey('1.5.0'), 'newsItems_1_5');
+  assert.equal(AAM.newsKey('1.6.0'), 'newsItems_1_6');
   assert.equal(AAM.newsKey('2.10.3'), 'newsItems_2_10');
-  assert.equal(AAM.newsKey('1.5'), 'newsItems_1_5');
+  assert.equal(AAM.newsKey('1.6'), 'newsItems_1_6');
   assert.equal(AAM.newsKey(''), '');
   assert.equal(AAM.newsKey('invalid'), '');
 });
@@ -47,7 +47,7 @@ test('shouldShowNews handles fresh install, 1.4.x upgrade, patch bump, and minor
   assert.equal(AAM.shouldShowNews({ currentVersion: '2.0.0', lastVersion: '1.5.0', existingUser: true, hasNotes: false }), false);
 });
 
-function makeBackgroundEnv({ version = '1.5.0', sync = {}, local = {}, messages = EN_MESSAGES } = {}) {
+function makeBackgroundEnv({ version = '1.6.0', sync = {}, local = {}, messages = EN_MESSAGES } = {}) {
   const store = {
     sync: { ...sync },
     local: { ...local },
@@ -140,23 +140,23 @@ function makeBackgroundEnv({ version = '1.5.0', sync = {}, local = {}, messages 
 }
 
 test('background runSetup: fresh install records lastVersion without showing notice', async () => {
-  const env = makeBackgroundEnv({ version: '1.5.0' });
+  const env = makeBackgroundEnv({ version: '1.6.0' });
   await env.runInstalled();
-  assert.equal(env.store.local.lastVersion, '1.5.0');
+  assert.equal(env.store.local.lastVersion, '1.6.0');
   assert.equal(env.store.local.newsVersion, undefined);
   assert.equal(env.tabsCreated.length, 1);
   assert.ok(env.iconCalls.at(-1).path);
 });
 
-test('background runSetup: 1.4.x upgrade sets newsVersion, draws blue dot, and restores icon on dismiss', async () => {
+test('background runSetup: 1.5.x upgrade sets newsVersion, draws blue dot, and restores icon on dismiss', async () => {
   const env = makeBackgroundEnv({
-    version: '1.5.0',
+    version: '1.6.0',
     sync: { mode: 'trusted' },
     local: { installedAt: 1000, welcomeShown: true },
   });
   await env.runInstalled();
-  assert.equal(env.store.local.lastVersion, '1.5.0');
-  assert.equal(env.store.local.newsVersion, '1.5.0');
+  assert.equal(env.store.local.lastVersion, '1.6.0');
+  assert.equal(env.store.local.newsVersion, '1.6.0');
   assert.equal(env.tabsCreated.length, 0);
   const dotCall = env.iconCalls.at(-1);
   assert.ok(dotCall.imageData && dotCall.imageData[16] && dotCall.imageData[32]);
@@ -168,22 +168,22 @@ test('background runSetup: 1.4.x upgrade sets newsVersion, draws blue dot, and r
 
 test('background runSetup: patch bump and missing notes key do not trigger notice', async () => {
   const patchEnv = makeBackgroundEnv({
-    version: '1.5.1',
+    version: '1.6.1',
     sync: { mode: 'trusted' },
-    local: { installedAt: 1000, welcomeShown: true, lastVersion: '1.5.0' },
+    local: { installedAt: 1000, welcomeShown: true, lastVersion: '1.6.0' },
   });
   await patchEnv.runInstalled();
-  assert.equal(patchEnv.store.local.lastVersion, '1.5.1');
+  assert.equal(patchEnv.store.local.lastVersion, '1.6.1');
   assert.equal(patchEnv.store.local.newsVersion, undefined);
   assert.ok(patchEnv.iconCalls.at(-1).path);
 
   const noNotesEnv = makeBackgroundEnv({
-    version: '1.6.0',
+    version: '1.7.0',
     sync: { mode: 'trusted' },
-    local: { installedAt: 1000, welcomeShown: true, lastVersion: '1.5.0' },
+    local: { installedAt: 1000, welcomeShown: true, lastVersion: '1.6.0' },
   });
   await noNotesEnv.runInstalled();
-  assert.equal(noNotesEnv.store.local.lastVersion, '1.6.0');
+  assert.equal(noNotesEnv.store.local.lastVersion, '1.7.0');
   assert.equal(noNotesEnv.store.local.newsVersion, undefined);
   assert.ok(noNotesEnv.iconCalls.at(-1).path);
 });
@@ -254,7 +254,7 @@ function makePopupEnv({ local = {}, pendingByTab = {} } = {}) {
     AAM, AAT, I18N, URLSearchParams, document: doc,
     window: { close() { closed = true; } },
     chrome: {
-      runtime: { getManifest: () => ({ version: '1.5.0' }), openOptionsPage() {} },
+      runtime: { getManifest: () => ({ version: '1.6.0' }), openOptionsPage() {} },
       i18n: { getUILanguage: () => 'en' },
       tabs: { create({ url }) { openedUrls.push(url); } },
       storage: { sync: area('sync'), local: area('local'), session: area('session'), onChanged: { addListener() {} } },
@@ -272,16 +272,16 @@ test('popup news card renders items, collapses with pending, expands on click, l
   assert.equal(none.getEl('#news').hidden, true);
 
   // Version without notes key -> hidden
-  const unknown = makePopupEnv({ local: { newsVersion: '1.6.0' } });
+  const unknown = makePopupEnv({ local: { newsVersion: '1.7.0' } });
   await flush();
   assert.equal(unknown.getEl('#news').hidden, true);
 
   // Active news without pending -> shown, not mini
-  const full = makePopupEnv({ local: { newsVersion: '1.5.0' } });
+  const full = makePopupEnv({ local: { newsVersion: '1.6.0' } });
   await flush();
   assert.equal(full.getEl('#news').hidden, false);
   assert.equal(full.getEl('#news').classList.contains('mini'), false);
-  assert.equal(full.getEl('#news-title').textContent, "What's new in 1.5.0");
+  assert.equal(full.getEl('#news-title').textContent, "What's new in 1.6.0");
   assert.equal(full.getEl('#news-items').children.length, 3);
   assert.equal(full.getEl('#news-all').href, `${AAM.REPO_URL}/releases`);
 
@@ -292,7 +292,7 @@ test('popup news card renders items, collapses with pending, expands on click, l
 
   // Active news with pending -> starts mini, expands on click, dismiss clears newsVersion
   const mini = makePopupEnv({
-    local: { newsVersion: '1.5.0' },
+    local: { newsVersion: '1.6.0' },
     pendingByTab: { 1: [{ key: 'example.com|Chat', host: 'example.com', chat: 'Chat', ts: Date.now() }] },
   });
   await flush();
