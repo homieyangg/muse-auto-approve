@@ -461,6 +461,21 @@
   "cancel": {
     "message": "取消"
   },
+  "trustActionNote": {
+    "message": "只存權限類型：之後同一種權限的卡都會自動允許，不看標題。"
+  },
+  "trustUploadNote": {
+    "message": "只存權限類型和這個網站（有沒有 www 都算）：之後上傳到這個網站、同一種權限的卡都會自動允許，不看標題。"
+  },
+  "permissionType": {
+    "message": "權限類型：$1"
+  },
+  "permissionTypeUpload": {
+    "message": "上傳到 $1・權限類型：$2"
+  },
+  "permissionTypeUploadWithSub": {
+    "message": "上傳到 $1 和子網域・權限類型：$2"
+  },
   "unreadableNoticeOne": {
     "message": "有 1 張審批卡讀不到資料，已改看卡片文字。"
   },

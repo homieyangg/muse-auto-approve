@@ -49,3 +49,4 @@ small { font-size: 12px; }
 .pick-btns { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .pick-btns .btn { padding: 4px 10px; font-size: 12px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-btns .btn.link { margin-left: auto; padding: 4px 2px; }
+.pick-note { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); }

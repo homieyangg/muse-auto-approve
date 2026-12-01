@@ -461,6 +461,21 @@
   "cancel": {
     "message": "Cancel"
   },
+  "trustActionNote": {
+    "message": "Saves the permission type only: later cards with the same permission type are approved, whatever their title."
+  },
+  "trustUploadNote": {
+    "message": "Saves the permission type and this site (with or without www) only: later uploads to this site with the same permission type are approved, whatever their title."
+  },
+  "permissionType": {
+    "message": "Permission type: $1"
+  },
+  "permissionTypeUpload": {
+    "message": "Upload to $1 · Permission type: $2"
+  },
+  "permissionTypeUploadWithSub": {
+    "message": "Upload to $1 and subdomains · Permission type: $2"
+  },
   "unreadableNoticeOne": {
     "message": "1 approval card could not be read; matched by card text instead."
   },

@@ -233,6 +233,7 @@ function makePopupEnv({ local = {}, pendingByTab = {} } = {}) {
   };
   const area = name => ({
     get(defaults) {
+      if (defaults === null) return Promise.resolve({ ...store[name] });
       return Promise.resolve({ ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) });
     },
     set(values) { Object.assign(store[name], values); return Promise.resolve(); },

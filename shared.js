@@ -5,6 +5,9 @@ const AAM = (() => {
   const SETTINGS_DEFAULTS = { enabled: true, mode: 'trusted', preferAlways: true, openBackground: true, includeActions: false, lang: 'auto', sites: [], chats: [], actions: [] };
   const LOCAL_DEFAULTS = { log: [], allowOnce: [], dismissed: [], approvals: 0, installedAt: 0, ratingDismissed: false, museChats: [], unreadable: { count: 0, lastSeen: 0, lang: '' }, lastVersion: '', newsVersion: '' };
   const LOG_LIMIT = 200;
+  // Each permission type seen on a purchase card is its own local key, so writes from several tabs never overwrite
+  // each other
+  const PURCHASE_KEY_PREFIX = 'purchasePolicy:';
   const STORE_URL = 'https://chromewebstore.google.com/detail/hbcimibdadjhancbpjibbhnhlcflmoii';
   const REPO_URL = 'https://github.com/homieyangg/muse-auto-approve';
 
@@ -158,6 +161,14 @@ const AAM = (() => {
     return item.host || item.action || item.title || '';
   }
 
+  // Name shown for an action rule in the popup and settings. A rule with no title (saved from an activity row) matches by
+  // permission type only, so it is named by it
+  function actionLabel(rule, t) {
+    if (rule.title || !rule.policy) return cardLabel(rule, t);
+    if (rule.site) return t(rule.sub ? 'permissionTypeUploadWithSub' : 'permissionTypeUpload', rule.site, rule.policy);
+    return t('permissionType', rule.policy);
+  }
+
   // 符合任一條就信任：信任的聊天室；信任的網站或動作（不限聊天室，或來源是它限定的聊天室）。動作有權限種類就比權限種類，否則比標題
   function isTrusted(settings, card) {
     if (card.chat && settings.chats.some(c => c.on && c.name === card.chat)) return true;
@@ -165,7 +176,8 @@ const AAM = (() => {
     if (card.host) return settings.sites.some(s => scoped(s) && hostMatches(s, card.host));
     // An action rule with a site only covers uploads to that site (and its subdomains when sub is on); rules without one cover every site
     const sameSite = a => !a.site || hostMatches({ host: a.site, sub: !!a.sub }, card.site || '');
-    const sameAction = a => sameSite(a) && (a.title === card.action || (!!a.policy && a.policy === card.policy));
+    // A rule with no title (saved from an activity row) matches by permission type only
+    const sameAction = a => sameSite(a) && ((!!a.title && a.title === card.action) || (!!a.policy && a.policy === card.policy));
     return !!card.action && (settings.actions || []).some(a => scoped(a) && sameAction(a));
   }
 
@@ -174,6 +186,23 @@ const AAM = (() => {
   function isPurchase(card) {
     if (card.purchase) return true;
     return !card.host && PURCHASE_RE.test(card.title || card.action || '');
+  }
+
+  // The local storage key that marks policy as seen on a purchase card
+  function purchaseKey(policy) {
+    return PURCHASE_KEY_PREFIX + encodeURIComponent(policy);
+  }
+
+  // The permission types marked in a chrome.storage.local snapshot (get(null)); keys that don't decode are skipped
+  function purchasePoliciesIn(stored) {
+    const out = [];
+    for (const [key, value] of Object.entries(stored || {})) {
+      if (!key.startsWith(PURCHASE_KEY_PREFIX) || !value) continue;
+      try {
+        out.push(decodeURIComponent(key.slice(PURCHASE_KEY_PREFIX.length)));
+      } catch {}
+    }
+    return out;
   }
 
   function newId() {
@@ -192,15 +221,68 @@ const AAM = (() => {
     return next;
   }
 
+  // With a title, merges into a rule with the same site and the same title or policy, as on 1.5.0. Without one (a
+  // permission-type rule from an activity row) it never grows past that permission type in the chats picked or already
+  // covered: it merges only into another rule without a title for the same policy and site and no subdomains (a titled
+  // rule also matches by title), and a rule that was off comes back with the picked chat only
   function addActionRule(actions, title, { chat = '', policy = '', site = '' } = {}) {
     const next = actions.map(a => ({ ...a, chats: [...a.chats] }));
-    const found = next.find(a => (a.site || '') === site && (a.title === title || (policy && a.policy === policy)));
+    const sameTarget = a => (title ? a.title === title || (policy && a.policy === policy) : !a.title && !a.sub && !!policy && a.policy === policy);
+    const found = next.find(a => (a.site || '') === site && sameTarget(a));
     if (!found) return [...next, { id: newId(), title, ...(policy && { policy }), ...(site && { site }), chats: chat ? [chat] : [], on: true }];
+    const wasOff = !found.on;
     found.on = true;
     if (policy) found.policy = policy;
-    if (!chat) found.chats = [];
+    if (!title && wasOff) found.chats = chat ? [chat] : [];
+    else if (!chat) found.chats = [];
     else if (found.chats.length && !found.chats.includes(chat)) found.chats.push(chat);
     return next;
+  }
+
+  // The settings patch that trusting a card for this scope saves, shared by the Waiting list and Trust on activity rows.
+  // item is a waiting card: host, chat, action, policy and site as content.js read them. null for scopes that save no
+  // site or action rule
+  function ruleChange(settings, item, scope) {
+    if (scope === 'site' || scope === 'siteChat') {
+      return { sites: addSiteRule(settings.sites, item.host, { chat: scope === 'siteChat' ? item.chat : '' }) };
+    }
+    if (scope === 'action' || scope === 'actionChat') {
+      return { actions: addActionRule(settings.actions, item.action, { chat: scope === 'actionChat' ? item.chat : '', policy: item.policy, site: item.site }) };
+    }
+    return null;
+  }
+
+  // What log rows of one approval id must agree on. waitingInput is compared as a whole when both rows have one
+  const CONFLICT_FIELDS = ['key', 'host', 'action', 'policy', 'site'];
+  const bought = e => e.purchase === true;
+
+  function rowsDisagree(a, b) {
+    if (CONFLICT_FIELDS.some(f => (a[f] || '') !== (b[f] || '')) || bought(a) !== bought(b)) return true;
+    return !!a.waitingInput && !!b.waitingInput && JSON.stringify(a.waitingInput) !== JSON.stringify(b.waitingInput);
+  }
+
+  // Conflicts are kept per approval id, for good, across keys and tabs: when log rows of one approval id disagree on the
+  // card, or one of them is marked changed (or names that id in conflictsWith, a row another approval's read reused), every
+  // row of that id is marked inputChanged; a purchase on one of them makes all of them purchases. Applied to the whole log
+  // by every writer of log rows. Returns the same array when nothing changes
+  function markConflicts(log) {
+    const byId = new Map();
+    for (const e of log) if (e.approvalId) byId.set(e.approvalId, [...(byId.get(e.approvalId) || []), e]);
+    const changed = new Set(log.flatMap(e => e.conflictsWith || []));
+    const purchases = new Set();
+    for (const [id, rows] of byId) {
+      if (rows.some(e => e.inputChanged || rowsDisagree(e, rows[0]))) changed.add(id);
+      if (rows.some(bought)) purchases.add(id);
+    }
+    let touched = false;
+    const out = log.map(e => {
+      const mark = !!e.approvalId && changed.has(e.approvalId) && !e.inputChanged;
+      const buy = purchases.has(e.approvalId) && !bought(e);
+      if (!mark && !buy) return e;
+      touched = true;
+      return { ...e, ...(mark && { inputChanged: true }), ...(buy && { purchase: true }) };
+    });
+    return touched ? out : log;
   }
 
   function addChatRule(chats, name) {
@@ -226,6 +308,12 @@ const AAM = (() => {
     return [];
   }
 
+  // A rule without a title matches by policy alone, so it needs a whole policy (never cut short), and an upload one its site
+  function permissionRule(a) {
+    if (typeof a.policy !== 'string' || !/^\S{1,200}$/.test(a.policy)) return false;
+    return a.policy !== UPLOAD_POLICY || (typeof a.site === 'string' && !!normalizeHost(a.site));
+  }
+
   // 匯入的設定只留認得的欄位，型別不對就用預設值
   function sanitizeSettings(raw) {
     const out = { ...SETTINGS_DEFAULTS };
@@ -243,7 +331,7 @@ const AAM = (() => {
     }
     if (Array.isArray(raw.actions)) {
       out.actions = raw.actions
-        .filter(a => a && typeof a.title === 'string' && a.title)
+        .filter(a => a && typeof a.title === 'string' && (a.title || permissionRule(a)))
         .map(a => ({
           id: String(a.id || newId()),
           title: a.title.slice(0, 120),
@@ -277,7 +365,7 @@ const AAM = (() => {
     return cur[0] !== prev[0] || cur[1] !== prev[1];
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, isTrusted, isPurchase, addSiteRule, addActionRule, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;

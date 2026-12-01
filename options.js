@@ -26,11 +26,11 @@ let logFilter = '';
 async function loadState() {
   const [s, l, session] = await Promise.all([
     chrome.storage.sync.get(AAM.SETTINGS_DEFAULTS),
-    chrome.storage.local.get(AAM.LOCAL_DEFAULTS),
+    chrome.storage.local.get(null),
     chrome.storage.session.get({ pendingByTab: {} }),
   ]);
   settings = s;
-  local = l;
+  local = { ...AAM.LOCAL_DEFAULTS, ...l };
   pendingByTab = session.pendingByTab;
 }
 
@@ -278,7 +278,7 @@ function actionEntry(action) {
   const scope = action.site && action.sub ? `${t('subShort')}・${chatScope}` : chatScope;
   const entry = el('div', { className: `entry${action.id === selectedAction ? ' on' : ''}${action.on ? '' : ' off'}` },
     glyph(BOLT),
-    el('div', {}, el('b', { textContent: AAM.cardLabel(action, t) }), el('small', { textContent: scope })),
+    el('div', {}, el('b', { textContent: AAM.actionLabel(action, t) }), el('small', { textContent: scope })),
     toggle(action.on, on => updateAction(action.id, { on })));
   entry.addEventListener('click', e => {
     if (e.target.closest('.sw')) return;
@@ -318,7 +318,9 @@ function uploadSiteFields(action, current) {
 
 function actionStatsText(action) {
   const sameSite = e => !action.site || AAM.hostMatches({ host: action.site, sub: !!action.sub }, e.site || '');
-  const hits = local.log.filter(e => e.result === 'allowed' && e.action === action.title && sameSite(e) && Date.now() - e.ts < WEEK_MS);
+  // A rule without a title counts the action rows of its permission type
+  const sameAction = e => (action.title ? e.action === action.title : !e.host && !!action.policy && e.policy === action.policy);
+  const hits = local.log.filter(e => e.result === 'allowed' && sameAction(e) && sameSite(e) && Date.now() - e.ts < WEEK_MS);
   return hits.length ? t('siteStats', hits.length, I18N.clock(hits[0].ts)) : t('siteStatsNone');
 }
 
@@ -330,7 +332,7 @@ const chatPickKey = action => JSON.stringify([action.chats, [...new Set([...acti
 
 function actionDetail(action) {
   const current = () => settings.actions.find(a => a.id === action.id) || action;
-  const heading = el('b', { textContent: AAM.cardLabel(action, t) });
+  const heading = el('b', { textContent: AAM.actionLabel(action, t) });
   const stats = el('p', { className: 'stats', textContent: actionStatsText(action) });
   const site = action.site ? uploadSiteFields(action, current) : null;
   const remove = el('button', { className: 'btn danger', textContent: t('deleteRule') });
@@ -340,7 +342,7 @@ function actionDetail(action) {
     upload: !!action.site,
     chatKey: chatPickKey(action),
     refresh: rule => {
-      heading.textContent = AAM.cardLabel(rule, t);
+      heading.textContent = AAM.actionLabel(rule, t);
       stats.textContent = actionStatsText(rule);
       site?.refresh(rule);
     },
@@ -395,7 +397,7 @@ function renderActions(force) {
   $('#action-detail').replaceChildren(...(action ? actionDetail(action) : []));
 }
 
-const trustControls = AAT.controls({ t, storage: chrome.storage.sync, render: () => renderLog() });
+const trustControls = AAT.controls({ t, settings: () => settings, save: saveSettings, render: () => renderLog(), purchased: () => AAM.purchasePoliciesIn(local), storedPurchased: () => chrome.storage.local.get(null).then(AAM.purchasePoliciesIn) });
 
 function trustCell({ state, undo, open }, entry) {
   if (state === 'offer') return trustControls.trustButton(entry, open);
@@ -477,13 +479,23 @@ function bind() {
 }
 
 (async () => {
+  // Subscribed before the first load: a change landing between its reads (a purchase type stored after the local
+  // snapshot, say) triggers one more load once the page is drawn
+  let ready = false;
+  let missed = false;
+  chrome.storage.onChanged.addListener(async () => {
+    if (!ready) { missed = true; return; }
+    await loadState();
+    renderAll();
+  });
   await I18N.load();
   await loadState();
   $('#version').textContent = `v${chrome.runtime.getManifest().version}`;
   bind();
   renderAll();
-  chrome.storage.onChanged.addListener(async () => {
+  ready = true;
+  if (missed) {
     await loadState();
     renderAll();
-  });
+  }
 })();

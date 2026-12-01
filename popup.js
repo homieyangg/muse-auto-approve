@@ -24,11 +24,11 @@ const resolved = new Set();
 async function loadState() {
   const [s, l, session] = await Promise.all([
     chrome.storage.sync.get(AAM.SETTINGS_DEFAULTS),
-    chrome.storage.local.get(AAM.LOCAL_DEFAULTS),
+    chrome.storage.local.get(null),
     chrome.storage.session.get({ pendingByTab: {} }),
   ]);
   settings = s;
-  local = l;
+  local = { ...AAM.LOCAL_DEFAULTS, ...l };
   pendingByTab = session.pendingByTab;
 }
 
@@ -178,17 +178,15 @@ async function allowPending(item, scope) {
     await chrome.storage.local.set({ allowOnce: [...new Set([...local.allowOnce, item.key])] });
   } else if (scope === 'chat') {
     await saveSettings({ chats: AAM.addChatRule(settings.chats, item.chat) });
-  } else if (scope === 'action' || scope === 'actionChat') {
-    await saveSettings({ actions: AAM.addActionRule(settings.actions, item.action, { chat: scope === 'actionChat' ? item.chat : '', policy: item.policy, site: item.site }) });
   } else {
-    await saveSettings({ sites: AAM.addSiteRule(settings.sites, item.host, { chat: scope === 'siteChat' ? item.chat : '' }) });
+    await saveSettings(AAM.ruleChange(settings, item, scope));
   }
 }
 
 async function dismissPending(item) {
   resolved.add(item.key);
   render();
-  const log = local.log.map(e => (e.key === item.key && e.result === 'pending' ? { ...e, result: 'skipped' } : e));
+  const log = AAM.markConflicts(local.log.map(e => (e.key === item.key && e.result === 'pending' ? { ...e, result: 'skipped' } : e)));
   await chrome.storage.local.set({ dismissed: [...new Set([...local.dismissed, item.key])], log });
 }
 
@@ -218,7 +216,7 @@ function renderSites() {
 
 function renderActions() {
   const rows = settings.actions.map(action => row(
-    label(action),
+    AAM.actionLabel(action, t) || t('fromUnknown'),
     action.chats.length ? t('onlyChats', action.chats.join(sep())) : t('anyChat'),
     !action.on,
     () => saveSettings({ actions: settings.actions.filter(a => a.id !== action.id) }),
@@ -249,7 +247,7 @@ function renderChats() {
   $('#recent-empty').hidden = recent.length > 0;
 }
 
-const trustControls = AAT.controls({ t, storage: chrome.storage.sync, render: () => renderLog() });
+const trustControls = AAT.controls({ t, settings: () => settings, save: saveSettings, render: () => renderLog(), purchased: () => AAM.purchasePoliciesIn(local), storedPurchased: () => chrome.storage.local.get(null).then(AAM.purchasePoliciesIn) });
 
 // The result sits under the label so the Trust button fits on the right
 function logRow(entry, { state, undo, open }) {
@@ -347,13 +345,23 @@ function bind() {
 }
 
 (async () => {
+  // Subscribed before the first load: a change landing between its reads (a purchase type stored after the local
+  // snapshot, say) triggers one more load once the page is drawn
+  let ready = false;
+  let missed = false;
+  chrome.storage.onChanged.addListener(async () => {
+    if (!ready) { missed = true; return; }
+    await loadState();
+    render();
+  });
   await I18N.load();
   await loadState();
   $('#version').textContent = `v${chrome.runtime.getManifest().version}`;
   bind();
   render();
-  chrome.storage.onChanged.addListener(async () => {
+  ready = true;
+  if (missed) {
     await loadState();
     render();
-  });
+  }
 })();

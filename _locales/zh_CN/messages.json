@@ -461,6 +461,21 @@
   "cancel": {
     "message": "取消"
   },
+  "trustActionNote": {
+    "message": "只保存权限类型：之后同一种权限的卡片都会自动允许，不看标题。"
+  },
+  "trustUploadNote": {
+    "message": "只保存权限类型和这个网站（有没有 www 都算）：之后上传到这个网站、同一种权限的卡片都会自动允许，不看标题。"
+  },
+  "permissionType": {
+    "message": "权限类型：$1"
+  },
+  "permissionTypeUpload": {
+    "message": "上传到 $1・权限类型：$2"
+  },
+  "permissionTypeUploadWithSub": {
+    "message": "上传到 $1 及子域名・权限类型：$2"
+  },
   "unreadableNoticeOne": {
     "message": "有 1 张审批卡无法读取数据，已改看卡片文字。"
   },
