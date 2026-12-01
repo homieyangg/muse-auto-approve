@@ -154,10 +154,13 @@ const AAT = (() => {
 
   // Row controls for the popup and the options page. settings() is the page's current copy, which its onChanged listener
   // keeps fresh; save is the page's saveSettings, the writer the Waiting list uses; purchased() is the page's current local
-  // purchasePolicies. The undo record lives until the next trust click or the page closes
-  function controls({ t, settings, save, render, purchased = () => [] }) {
+  // purchasePolicies and storedPurchased() reads the stored list afresh. The undo record lives until the next trust click
+  // or the page closes
+  function controls({ t, settings, save, render, purchased = () => [], storedPurchased = async () => [] }) {
     let openKey = '';
     let last = null;
+    let clickTimeBought = [];
+    const bought = () => [purchased(), clickTimeBought].flatMap(list => (Array.isArray(list) ? list : []));
     const button = (className, text, onClick) => {
       const b = document.createElement('button');
       b.className = className;
@@ -166,7 +169,7 @@ const AAT = (() => {
       return b;
     };
 
-    const states = (current, log, shown) => rowStates(current, log, shown, { last, openKey, purchased: purchased() });
+    const states = (current, log, shown) => rowStates(current, log, shown, { last, openKey, purchased: bought() });
 
     function trustButton(entry, open) {
       return button(open ? 'tb on' : 'tb', t('trust'), () => {
@@ -177,7 +180,13 @@ const AAT = (() => {
 
     async function pick(entry, choice) {
       openKey = '';
-      const plan = trustPlan(settings(), entry, choice, purchased());
+      // A tab may have stored the row's type moments ago, before the page's copy caught up: a listed type saves nothing
+      try {
+        clickTimeBought = await storedPurchased();
+      } catch {
+        // Unreadable: the page's copy decides, as before
+      }
+      const plan = trustPlan(settings(), entry, choice, bought());
       if (!plan) return render();
       last = plan.change;
       await save(plan.patch);

@@ -1442,6 +1442,35 @@ test('every read path writes the purchase type: chat and panel scans, a refresh,
   }
 });
 
+// Codex scoped review on 1ad6eb7: two tabs add P and Q to an empty list at once and the later write keeps only Q. The
+// next read of P in the first tab checks the stored list again and adds P back
+test('two tabs writing purchase types at once: the next read of the lost type adds it back', async () => {
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH }).card.setAttribute('data-maa-purchase', '1');
+  const a = loadContent();
+  withHooks();
+  actionCardEl('Share document? This task is from Chat B.', { policy: SHARE, id: 'appr-q' }).card.setAttribute('data-maa-purchase', '1');
+  const b = loadContent();
+  b.store.local = a.store.local;
+  // Both tabs read the list before either writes: hold every read of purchasePolicies until both scans are queued
+  let open;
+  const gate = new Promise(resolve => { open = resolve; });
+  for (const tab of [a, b]) {
+    const { get } = tab.ctx.chrome.storage.local;
+    tab.ctx.chrome.storage.local.get = (defaults, cb) => ('purchasePolicies' in defaults ? gate.then(() => get(defaults, cb)) : get(defaults, cb));
+  }
+  a.ctx.scan();
+  b.ctx.scan();
+  await settle();
+  open();
+  await settle();
+  assert.deepEqual(boughtTypes(a), [SHARE]);
+  await scanned(a);
+  assert.deepEqual(boughtTypes(a), [SHARE, PUBLISH]);
+  await scanned(b);
+  assert.deepEqual(boughtTypes(b), [SHARE, PUBLISH]);
+});
+
 test('a purchase read with no permission type adds nothing; a read with no purchase adds nothing; entries are never removed', async () => {
   withHooks();
   actionCardEl('Publish draft? This task is from Chat A.', { id: '' }).card.setAttribute('data-maa-purchase', '1');

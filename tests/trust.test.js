@@ -778,6 +778,43 @@ test('the popup and Settings show no Trust button for a purchase permission type
   }
 });
 
+// Codex scoped review on 1ad6eb7: the list gains the row's type in storage while the scope buttons are open and the page
+// has not heard of it yet. The scope click reads the stored list first, saves nothing and redraws without the button
+test('a scope click checks the stored purchase list first, in the popup and Settings, before the page\'s copy catches up', async () => {
+  for (const page of ['popup.js', 'options.js']) {
+    for (const kind of KINDS) {
+      for (const pick of ['any', 'only']) {
+        const { row } = card(kind, 'Chat A');
+        const env = pageEnv({ page, log: [row], local: { purchasePolicies: ['connector.example.other'] } });
+        await flush();
+        await buttonsIn(env.rows(), 'Trust')[0].click();
+        const [scope] = buttonsIn(env.rows(), pick === 'only' ? 'Only Chat A' : 'Any chat');
+        assert.ok(scope, `${page} ${kind} ${pick}`);
+        // Written by another tab; no onChanged reaches the page before the click
+        env.store.local.purchasePolicies = ['connector.example.other', row.policy];
+        await scope.click();
+        await flush();
+        assert.equal(env.writes.length, 0, `${page} ${kind} ${pick}`);
+        assert.equal(buttonsIn(env.rows(), 'Trust').length, 0, `${page} ${kind} ${pick}`);
+        assert.equal(buttonsIn(env.rows(), 'Undo').length, 0, `${page} ${kind} ${pick}`);
+      }
+    }
+  }
+});
+
+test('a scope click on a type missing from the stored list saves as before, in the popup and Settings', async () => {
+  for (const page of ['popup.js', 'options.js']) {
+    for (const pick of ['any', 'only']) {
+      const { row } = card('action', 'Chat A');
+      const env = pageEnv({ page, log: [row], local: { purchasePolicies: ['connector.example.other'] } });
+      await flush();
+      await activityClick(env, row, pick);
+      assert.equal(env.writes.length, 1, `${page} ${pick}`);
+      assert.deepEqual(Object.keys(env.writes[0]), ['actions'], `${page} ${pick}`);
+    }
+  }
+});
+
 test('Undo after a Trust click still works when the permission type turns up on a purchase card afterwards', async () => {
   const { row } = card('action', 'Chat A');
   const env = pageEnv({ log: [row] });

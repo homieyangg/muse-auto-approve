@@ -62,8 +62,6 @@ const approving = new Map();
 const heldRows = new Set();
 // Log only: keys this tab had waiting or held when the extension was turned off, settled at the next tracking scan
 const untracked = new Set();
-// Purchase reads this tab already wrote down (notePurchase), so a purchase card read every scan is written once
-const notedPurchases = new Set();
 const unreadableSince = new Map();
 let lastUnreadable = { count: 0, at: 0 };
 let lastReviewAt = 0;
@@ -270,14 +268,13 @@ function cardOf(node, buttons) {
 
 // Every read of a card passes here (cardOf and panel previews). A read that sees a purchase adds the card's permission
 // type to purchasePolicies, with those of the log rows of its approval id (read under another key earlier, say); Trust on
-// activity rows is never offered for those types. Click decisions don't read the list. Returns the card
+// activity rows is never offered for those types. Click decisions don't read the list. Returns the card.
+// Each read checks the stored list itself, with no memory of earlier reads: another tab writing its own entry at the same
+// moment can overwrite this one, and the next read of the card then adds it back
 function notePurchase(card) {
   if (card.purchase !== true && !AAM.isPurchase(card)) return card;
   const id = card.approvalId || '';
   const policies = [card.policy, card.approvalPolicy].filter(Boolean);
-  const noted = `${id}|${policies.join(' ')}`;
-  if (notedPurchases.has(noted)) return card;
-  notedPurchases.add(noted);
   updateLocal({ purchasePolicies: [], log: [] }, data => {
     const ofApproval = id ? data.log.filter(e => e.approvalId === id).flatMap(e => [e.policy, e.waitingInput?.policy]) : [];
     const next = AAM.addPurchasePolicies(data.purchasePolicies, [...policies, ...ofApproval]);
@@ -685,7 +682,10 @@ function backgroundEntry(hidden) {
 function updateLocal(defaults, fn) {
   writeQueue = writeQueue
     .then(() => (contextAlive() ? chrome.storage.local.get(defaults) : null))
-    .then(data => (data ? chrome.storage.local.set(fn(data)) : null))
+    .then(data => {
+      const patch = data && fn(data);
+      return patch && Object.keys(patch).length ? chrome.storage.local.set(patch) : null;
+    })
     .catch(() => {});
 }
 
