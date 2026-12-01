@@ -60,6 +60,8 @@ const waitingState = new Map();
 // waiting set to be clicked. The click then logs one 'allowed' row in its place, instead of 'handled' plus 'allowed'
 const approving = new Map();
 const heldRows = new Set();
+// Log only: keys this tab had waiting or held when the extension was turned off, settled at the next tracking scan
+const untracked = new Set();
 const unreadableSince = new Map();
 let lastUnreadable = { count: 0, at: 0 };
 let lastReviewAt = 0;
@@ -282,10 +284,14 @@ const INPUT_FIELDS = ['key', 'host', 'chat', 'action', 'policy', 'site'];
 const ruleInput = c => ({ key: AAM.cardKey(c), host: c.host || '', chat: c.chat || '', action: c.action || '', policy: c.policy || '', site: c.site || '' });
 const sameInput = (a, b) => INPUT_FIELDS.every(f => a[f] === b[f]);
 
-// Marks the waiting rows of key whose frozen input some read of the card disagrees with; the mark is never lifted
+// Marks the rows of a card whose frozen input some read of it disagrees with; the mark is never lifted. A card's rows are
+// its key's waiting rows and newest row, whatever became of it (skipped in the popup, handled by another tab), and the
+// rows of its approval id
 function markInputChanged(log, key, reads) {
+  const newest = log.find(e => e.key === key);
+  const ofCard = e => e.key === key && (e === newest || e.result === 'pending' || reads.some(r => sameApproval(e, r)));
   const differs = e => reads.some(r => r.inputChanged || !sameInput(ruleInput(r), e.waitingInput));
-  return log.map(e => (e.key === key && e.result === 'pending' && e.waitingInput && !e.inputChanged && differs(e) ? { ...e, inputChanged: true } : e));
+  return log.map(e => (ofCard(e) && e.waitingInput && !e.inputChanged && differs(e) ? { ...e, inputChanged: true } : e));
 }
 
 // What the allowed row carries from the waiting rows it replaces: their frozen input when they all hold the same one,
@@ -418,8 +424,12 @@ async function approve(node, buttons, card, key, onceOnly) {
   console.info('[MAA] approved', card.host || card.action, card.chat);
   updateLocal({ log: [], approvals: 0, allowOnce: [] }, data => {
     const shared = shareEvidence(data.log, { key, ...evidence });
-    const replaced = shared.log.filter(e => e.key === key && e.result === 'pending');
-    const entry = { ts: Date.now(), key, host: card.host, chat: card.chat, title: card.title, action: card.action, ...logEvidence(shared.evidence), site: card.site, result: 'allowed', kind, ...carriedInput(replaced, allReads) };
+    // The card's waiting rows, and every row of its approval id: read under another key (a preview without its policy,
+    // say), that row's input is not this card's, so the allowed row offers nothing
+    const replaced = shared.log.filter(e => (e.key === key && e.result === 'pending') || sameApproval(e, card));
+    const carried = carriedInput(replaced, allReads);
+    if (replaced.some(e => e.key !== key) && carried.waitingInput) carried.inputChanged = true;
+    const entry = { ts: Date.now(), key, host: card.host, chat: card.chat, title: card.title, action: card.action, ...logEvidence(shared.evidence), site: card.site, result: 'allowed', kind, ...carried };
     const log = shared.log.filter(e => !replaced.includes(e));
     const patch = { log: [entry, ...log].slice(0, AAM.LOG_LIMIT), approvals: data.approvals + 1 };
     if (onceOnly) patch.allowOnce = data.allowOnce.filter(k => k !== key);
@@ -504,6 +514,7 @@ async function openAlwaysItem(menu) {
 
 // 跟上一輪比對：新出現的記成等你決定，消失的代表使用者自己在 muse 處理了，最後回報給背景算工具列數字
 function syncWaiting(waiting, now, tracking, trustedKeys = new Set()) {
+  if (!tracking) for (const k of [...waitingState.keys(), ...heldRows]) untracked.add(k);
   if (!tracking) waiting = [];
   const seen = new Set(waiting.map(w => w.key));
   const added = waiting.filter(w => !waitingState.has(w.key));
@@ -517,11 +528,15 @@ function syncWaiting(waiting, now, tracking, trustedKeys = new Set()) {
   // 'pending' row for the click to replace. Once nothing on the page is handling it, the row turns 'handled' as on main
   const busy = k => approving.has(k) || trustedKeys.has(k);
   if (!tracking) heldRows.clear();
-  for (const k of gone) if (busy(k)) heldRows.add(k);
+  // Back on: a card this tab left waiting or held when it was turned off and no longer sees turns 'handled' as a card
+  // that went away would, unless the extension is about to click it
+  const resumed = tracking ? [...untracked].filter(k => !seen.has(k)) : [];
+  if (tracking) untracked.clear();
+  for (const k of [...gone, ...resumed]) if (busy(k)) heldRows.add(k);
   const released = [...heldRows].filter(k => !busy(k));
   for (const k of released) heldRows.delete(k);
-  const handled = [...gone.filter(k => !busy(k)), ...released];
-  if (added.length || gone.length || released.length || refreshed.length) recordWaitingChanges(added, handled, refreshed);
+  const handled = [...new Set([...gone.filter(k => !busy(k)), ...released, ...resumed.filter(k => !busy(k))])];
+  if (added.length || handled.length || refreshed.length) recordWaitingChanges(added, handled, refreshed);
   const items = [...waitingState.values()];
   const report = items.map(i => i.key).join('\n');
   if (report === lastReported) return;
@@ -551,11 +566,18 @@ function recordWaitingChanges(added, gone, refreshed = []) {
     // The log is shared by every muse tab, so a row is filled only by reads of the approval that wrote it
     let log = data.log.map(e => (gone.includes(e.key) && e.result === 'pending' ? { ...e, result: 'handled' } : e));
     for (const w of refreshed) log = markInputChanged(shareEvidence(log, w).log, w.key, [w]);
-    const fresh = added.map(w => {
+    const fresh = [];
+    for (const w of added) {
       const shared = shareEvidence(log, w);
       log = shared.log;
-      return { ts: Date.now(), key: w.key, host: w.host, chat: w.chat, title: w.title, action: w.action, ...logEvidence(shared.evidence), site: w.site, result: 'pending', waitingInput: ruleInput(w), ...(w.inputChanged && { inputChanged: true }) };
-    });
+      // Another tab already lists this key; the Waiting list shows the earliest card of a key, so its row stays the one
+      // row, marked if this tab reads the card differently
+      if (log.some(e => e.key === w.key && e.result === 'pending')) {
+        log = markInputChanged(log, w.key, [w]);
+        continue;
+      }
+      fresh.push({ ts: Date.now(), key: w.key, host: w.host, chat: w.chat, title: w.title, action: w.action, ...logEvidence(shared.evidence), site: w.site, result: 'pending', waitingInput: ruleInput(w), ...(w.inputChanged && { inputChanged: true }) });
+    }
     return { log: [...fresh, ...log].slice(0, AAM.LOG_LIMIT), dismissed: data.dismissed.filter(k => waitingState.has(k)) };
   });
 }

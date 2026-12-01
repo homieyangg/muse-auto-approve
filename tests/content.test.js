@@ -859,7 +859,7 @@ test('a card approved without ever waiting logs no input and offers nothing', as
 });
 
 // A right-panel section: an expanded panel card that stays untrusted, and a collapsed preview row for the card under test
-function panelWithPreview() {
+function panelWithPreview({ previewPolicy = true } = {}) {
   const section = new El('section');
   doc.body.append(section);
   const other = new El('div', { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': 'panel', 'data-maa-approval-id': 'appr-test-96', 'data-maa-state': 'clean', 'data-maa-policy': 'connector.example.other' }, [
@@ -870,7 +870,7 @@ function panelWithPreview() {
     ]),
   ]);
   section.append(other);
-  const previewAttrs = { 'aria-expanded': 'false', 'data-maa-approval-id': 'appr-test-97', 'data-maa-policy': 'connector.example.post.create' };
+  const previewAttrs = { 'aria-expanded': 'false', 'data-maa-approval-id': 'appr-test-97', ...(previewPolicy && { 'data-maa-policy': 'connector.example.post.create' }) };
   const preview = section.append(new El('button', previewAttrs, [], 'Post to Example? This task is from Chat A.'));
   // muse expands the preview into a full panel card in its place
   const expand = () => {
@@ -923,4 +923,104 @@ test('a trusted preview that goes away without a click still logs handled', asyn
   loaded.ctx.scan();
   await settle();
   assert.deepEqual(rowsOf(loaded.store.local.log, key), ['handled']);
+});
+
+// Two muse tabs show the same approval, tab A first; both write the one shared log
+async function twoTabs(titleA, titleB) {
+  const tabs = [];
+  for (const title of [titleA, titleB]) {
+    withHooks();
+    actionCardEl(`${title}? This task is from Chat A.`, { policy: PUBLISH });
+    const loaded = loadContent();
+    if (tabs.length) loaded.store.local = tabs[0].store.local;
+    loaded.ctx.scan();
+    await settle();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    tabs.push(loaded);
+  }
+  const waiting = AAM.mergePending(Object.fromEntries(tabs.map((t, i) => [i, Array.from(t.reports.filter(r => r.type === 'pending').at(-1).items)])));
+  return { log: tabs[0].store.local.log, waiting };
+}
+
+test('two tabs with one key keep one waiting row, the earliest card the Waiting list shows; a different read offers nothing', async () => {
+  const { log, waiting } = await twoTabs('Publish draft', 'Share document');
+  assert.deepEqual(Array.from(waiting, i => i.action), ['Publish draft']);
+  assert.deepEqual(Array.from(log, e => [e.result, e.action, e.inputChanged]), [['pending', 'Publish draft', true]]);
+  assert.equal(AAT.offers(AAM.SETTINGS_DEFAULTS, log).size, 0);
+});
+
+test('two tabs that read one card alike offer Trust with the Waiting list\'s rule for it', async () => {
+  const { log, waiting } = await twoTabs('Publish draft', 'Publish draft');
+  assert.deepEqual(Array.from(log, e => [e.result, e.inputChanged]), [['pending', undefined]]);
+  assert.equal(offeredRow(log, log[0]), true);
+  for (const [pick, scope] of [['any', 'action'], ['only', 'actionChat']]) {
+    const activity = AAT.trustPlan(AAM.SETTINGS_DEFAULTS, log[0], pick).patch;
+    const fromWaiting = AAM.ruleChange(AAM.SETTINGS_DEFAULTS, waiting[0], scope);
+    assert.deepEqual(plain(activity).actions.map(({ id, ...r }) => r), plain(fromWaiting).actions.map(({ id, ...r }) => r), pick);
+  }
+});
+
+test('a skipped or handled row of a card still on the page is marked when the card is redrawn with another title', async () => {
+  for (const result of ['skipped', 'handled']) {
+    withHooks();
+    const { p } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+    const loaded = loadContent();
+    loaded.ctx.scan();
+    await settle();
+    const { key } = lastPending(loaded);
+    // Skip in the popup, or another tab saw the card go
+    loaded.store.local.log = loaded.store.local.log.map(e => ({ ...e, result }));
+    if (result === 'skipped') loaded.store.local.dismissed = [key];
+    assert.equal(offeredRow(loaded.store.local.log, loaded.store.local.log[0]), true, result);
+    p.text = 'Share document? This task is from Chat A.';
+    loaded.ctx.scan();
+    await settle();
+    const log = loaded.store.local.log;
+    assert.deepEqual(Array.from(log, e => [e.result, e.inputChanged]), [[result, true]], result);
+    assert.equal(offeredRow(log, log[0]), false, result);
+  }
+});
+
+test('a trusted preview held while the extension is off logs handled when it is gone on re-enable, one allowed row when clicked', async () => {
+  for (const ending of ['gone', 'clicked']) {
+    const { loaded, key, dismiss, expand } = await previewWaiting(PATHS.waiting);
+    const settings = vm.runInContext('settings', loaded.ctx);
+    settings.enabled = false;
+    loaded.ctx.scan();
+    await settle();
+    assert.deepEqual(rowsOf(loaded.store.local.log, key), ['pending'], ending);
+    if (ending === 'gone') dismiss();
+    settings.enabled = true;
+    loaded.ctx.scan();
+    await settle();
+    if (ending === 'gone') {
+      assert.deepEqual(rowsOf(loaded.store.local.log, key), ['handled'], ending);
+      continue;
+    }
+    assert.deepEqual(rowsOf(loaded.store.local.log, key), ['pending'], ending);
+    const buttons = expand();
+    loaded.ctx.scan();
+    await settle();
+    assert.equal(buttons[0].clicks, 1, ending);
+    assert.deepEqual(rowsOf(loaded.store.local.log, key), ['allowed'], ending);
+  }
+});
+
+test('an approval read under one key in waiting and clicked under another logs one row, which offers nothing', async () => {
+  withHooks();
+  const panel = panelWithPreview({ previewPolicy: false });
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  const ofApproval = () => loaded.store.local.log.filter(e => e.approvalId === 'appr-test-97');
+  assert.deepEqual(Array.from(ofApproval(), e => [e.key, e.result]), [['Post to Example|Chat A', 'pending']]);
+  const settings = vm.runInContext('settings', loaded.ctx);
+  settings.actions = [{ id: 'p1', title: 'Create a post', policy: 'connector.example.post.create', chats: [], on: true }];
+  const buttons = panel.expand();
+  loaded.ctx.scan();
+  await settle();
+  assert.equal(buttons[0].clicks, 1);
+  const rows = ofApproval();
+  assert.deepEqual(Array.from(rows, e => [e.key, e.result, e.inputChanged]), [['connector.example.post.create|Chat A', 'allowed', true]]);
+  assert.equal(offeredRow(loaded.store.local.log, rows[0]), false);
 });
