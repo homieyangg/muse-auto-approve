@@ -395,7 +395,7 @@ function renderActions(force) {
   $('#action-detail').replaceChildren(...(action ? actionDetail(action) : []));
 }
 
-const trustControls = AAT.controls({ t, storage: chrome.storage.sync, render: () => renderLog() });
+const trustControls = AAT.controls({ t, settings: () => settings, save: saveSettings, render: () => renderLog() });
 
 function trustCell({ state, undo, open }, entry) {
   if (state === 'offer') return trustControls.trustButton(entry, open);

@@ -461,6 +461,9 @@
   "cancel": {
     "message": "取消"
   },
+  "trustActionNote": {
+    "message": "跟在「等你決定」選的一樣：同標題或同權限類型的動作都會自動允許。"
+  },
   "unreadableNoticeOne": {
     "message": "有 1 張審批卡讀不到資料，已改看卡片文字。"
   },

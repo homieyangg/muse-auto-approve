@@ -178,10 +178,8 @@ async function allowPending(item, scope) {
     await chrome.storage.local.set({ allowOnce: [...new Set([...local.allowOnce, item.key])] });
   } else if (scope === 'chat') {
     await saveSettings({ chats: AAM.addChatRule(settings.chats, item.chat) });
-  } else if (scope === 'action' || scope === 'actionChat') {
-    await saveSettings({ actions: AAM.addActionRule(settings.actions, item.action, { chat: scope === 'actionChat' ? item.chat : '', policy: item.policy, site: item.site }) });
   } else {
-    await saveSettings({ sites: AAM.addSiteRule(settings.sites, item.host, { chat: scope === 'siteChat' ? item.chat : '' }) });
+    await saveSettings(AAM.ruleChange(settings, item, scope));
   }
 }
 
@@ -249,7 +247,7 @@ function renderChats() {
   $('#recent-empty').hidden = recent.length > 0;
 }
 
-const trustControls = AAT.controls({ t, storage: chrome.storage.sync, render: () => renderLog() });
+const trustControls = AAT.controls({ t, settings: () => settings, save: saveSettings, render: () => renderLog() });
 
 // The result sits under the label so the Trust button fits on the right
 function logRow(entry, { state, undo, open }) {

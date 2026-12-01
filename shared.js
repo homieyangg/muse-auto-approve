@@ -203,6 +203,19 @@ const AAM = (() => {
     return next;
   }
 
+  // The settings patch that trusting a card for this scope saves, shared by the Waiting list and Trust on activity rows.
+  // item is a waiting card: host, chat, action, policy and site as content.js read them. null for scopes that save no
+  // site or action rule
+  function ruleChange(settings, item, scope) {
+    if (scope === 'site' || scope === 'siteChat') {
+      return { sites: addSiteRule(settings.sites, item.host, { chat: scope === 'siteChat' ? item.chat : '' }) };
+    }
+    if (scope === 'action' || scope === 'actionChat') {
+      return { actions: addActionRule(settings.actions, item.action, { chat: scope === 'actionChat' ? item.chat : '', policy: item.policy, site: item.site }) };
+    }
+    return null;
+  }
+
   function addChatRule(chats, name) {
     if (chats.some(c => c.name === name)) return chats.map(c => (c.name === name ? { ...c, on: true } : c));
     return [...chats, { id: newId(), name, on: true }];
@@ -277,7 +290,7 @@ const AAM = (() => {
     return cur[0] !== prev[0] || cur[1] !== prev[1];
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, isTrusted, isPurchase, addSiteRule, addActionRule, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, isTrusted, isPurchase, addSiteRule, addActionRule, ruleChange, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;

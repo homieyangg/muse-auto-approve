@@ -1,299 +1,478 @@
 'use strict';
 
+// Trust on activity rows saves exactly what the Waiting list saves for the same card and scope. popup.js and options.js
+// run in a vm against a small fake DOM, so both the Waiting list and the row buttons are driven through the page code
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { execFileSync } = require('node:child_process');
 const AAM = require('../shared.js');
+const AAG = require('../guard.js');
 const AAT = require('../trust.js');
 
-const POLICY = 'connector.example.post.create';
+const ROOT = path.join(__dirname, '..');
+const read = file => fs.readFileSync(path.join(ROOT, file), 'utf8');
+const EN = JSON.parse(read('_locales/en/messages.json'));
+// 1.5.0 main, for the Waiting list and isTrusted as they were before this change
+const MAIN_COMMIT = 'c0b8149';
+function mainFile(file) {
+  try {
+    return execFileSync('git', ['show', `${MAIN_COMMIT}:${file}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+}
+const NO_MAIN = !mainFile('popup.js') && `${MAIN_COMMIT} is not in this clone`;
+
+const POST = 'connector.example.post.create';
 const UPLOAD = 'connector.browser.page.upload';
-// No muse website policy type is known yet; the tests stand one in
 const SITE = 'connector.example.site.open';
-AAT.SITE_POLICIES.push(SITE);
+const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
+const plain = value => JSON.parse(JSON.stringify(value));
 
-const settingsWith = (patch = {}) => ({ ...structuredClone(AAM.SETTINGS_DEFAULTS), ...structuredClone(patch) });
-const site = (host, extra = {}) => ({ id: `s-${host}`, host, sub: false, chats: [], on: true, ...extra });
-const apply = (settings, plan) => ({ ...settings, ...plan.patch });
-
-// Log entries shaped like the ones content.js writes, with the card key built the same way
-function siteEntry(host, chat, result = 'handled', extra = {}) {
-  const e = { ts: Date.now(), host, chat, title: `Access ${host}`, action: '', policy: SITE, approvalHost: host, approvalId: `appr-${host}-${chat}`, mixed: false, site: '', result, ...extra };
-  return { ...e, key: AAM.cardKey(e) };
+// A card as content.js reads it, and the two records it leaves: the Waiting-list item (pendingItem) and the log row
+// (recordWaitingChanges). muse's policy is kept on the row for website cards too, where parseCard drops it
+function card(kind, chat, extra = {}) {
+  const from = chat ? ` This task is from ${chat}.` : '';
+  const [text, policy, site] = {
+    website: [`Access shop.a.example?${from}`, SITE, ''],
+    action: [`Post to Example?${from}`, POST, ''],
+    upload: [`Upload a file to files.b.example?${from}`, UPLOAD, 'files.b.example'],
+  }[kind];
+  const c = { ...AAM.parseCard(text, '', policy, site), approvalId: `appr-test-${kind}`, approvalPolicy: policy, approvalHost: '', purchase: false, mixed: false };
+  const key = AAM.cardKey(c);
+  const item = { key, host: c.host, chat: c.chat, title: c.title, action: c.action, policy: c.policy, site: c.site, approvalId: c.approvalId, approvalPolicy: policy, approvalHost: '', purchase: false, mixed: false, ts: 1000 };
+  const row = { ts: 1000, key, host: c.host, chat: c.chat, title: c.title, action: c.action, approvalId: c.approvalId, policy, approvalHost: '', purchase: false, mixed: false, site: c.site, result: 'handled', ...extra };
+  return { item, row };
 }
-function actionEntry(title, chat, result = 'handled', extra = {}) {
-  const e = { ts: Date.now(), host: '', chat, title, action: title, policy: POLICY, site: '', purchase: false, result, ...extra };
-  return { ...e, key: AAM.cardKey(e) };
-}
-function uploadEntry(dest, chat, result = 'handled') {
-  const e = { ts: Date.now(), host: '', chat, title: 'Upload', action: 'Upload', policy: UPLOAD, site: dest, purchase: false, result };
-  return { ...e, key: AAM.cardKey(e) };
-}
 
-const offered = (settings, log) => log.map(e => AAT.offers(settings, log).has(e));
-
-const CHATS = ['Chat A', 'Chat B', 'Chat C', ''];
-const SITE_PROBES = ['a.example', 'www.a.example', 'www.www.a.example', 'sub.a.example', 'wwwa.example', 'b.example']
-  .flatMap(host => CHATS.map(chat => ({ id: `${host}|${chat}`, host, chat, action: '', policy: '', site: '' })));
-const trustedProbes = settings => SITE_PROBES.filter(p => AAM.isTrusted(settings, p)).map(p => p.id);
-const grown = (before, after) => {
-  const old = new Set(trustedProbes(before));
-  return trustedProbes(after).filter(id => !old.has(id));
+const KINDS = ['website', 'action', 'upload'];
+const CHATS = ['Chat A', ''];
+const rule = (id, extra) => ({ id, chats: [], on: true, ...extra });
+// Starting settings none of which covers Chat A or an unknown chat
+const START = {
+  none: {},
+  disabled: {
+    sites: [rule('s1', { host: 'shop.a.example', sub: false, on: false })],
+    actions: [rule('a1', { title: 'Post to Example', policy: POST, on: false }), rule('a2', { title: 'Upload a file to files.b.example', policy: UPLOAD, site: 'files.b.example', on: false })],
+  },
+  otherChats: {
+    sites: [rule('s1', { host: 'shop.a.example', sub: false, chats: ['Chat B'] })],
+    actions: [rule('a1', { title: 'Post to Example', policy: POST, chats: ['Chat B'] }), rule('a2', { title: 'Upload a file to files.b.example', policy: UPLOAD, site: 'files.b.example', chats: ['Chat B'] })],
+  },
+  subdomain: {
+    sites: [rule('s1', { host: 'a.example', sub: true, chats: ['Chat B'] }), rule('s2', { host: 'www.shop.a.example', sub: true, on: false })],
+    actions: [rule('a2', { title: 'Upload', policy: UPLOAD, site: 'b.example', sub: true, chats: ['Chat B'] })],
+  },
+  policyRule: {
+    sites: [rule('s1', { host: 'b.example', sub: false })],
+    actions: [rule('a1', { title: 'Old post title', policy: POST, chats: ['Chat B'] }), rule('a2', { title: 'Old upload title', policy: UPLOAD, site: 'files.b.example', chats: ['Chat B'] }), rule('a3', { title: 'Post to Example', chats: [], on: false })],
+  },
 };
+const settingsWith = (patch = {}) => ({ ...structuredClone(AAM.SETTINGS_DEFAULTS), ...structuredClone(patch) });
+const waitingScope = (row, pick) => (row.host ? (pick === 'only' ? 'siteChat' : 'site') : (pick === 'only' ? 'actionChat' : 'action'));
 
-test('rule 1: waiting, answered in muse and skipped website rows offer Trust', () => {
-  for (const result of ['pending', 'handled', 'skipped']) {
-    assert.deepEqual(offered(settingsWith(), [siteEntry('a.example', 'Chat A', result)]), [true], result);
-  }
-});
+// Rule ids made by the click are random; any id not in the starting settings reads as NEW
+function normalize(patch, start) {
+  const known = new Set([...(start.sites || []), ...(start.actions || []), ...(start.chats || [])].map(r => r.id));
+  const out = plain(patch);
+  for (const list of ['sites', 'actions', 'chats']) for (const r of out[list] || []) if (!known.has(r.id)) r.id = 'NEW';
+  return out;
+}
 
-test('rule 1: an allowed-once row offers Trust only while no rule covers it', () => {
-  const entry = siteEntry('a.example', 'Chat A', 'allowed');
-  assert.deepEqual(offered(settingsWith(), [entry]), [true]);
-  assert.deepEqual(offered(settingsWith({ sites: [site('a.example', { chats: ['Chat B'] })] }), [entry]), [true]);
-  assert.deepEqual(offered(settingsWith({ sites: [site('a.example', { on: false })] }), [entry]), [true]);
-});
+// A DOM element with children, listeners and click(); anything popup.js or options.js reads that the tests don't care about
+// is a no-op
+function fakeElement(tag = 'div') {
+  const el = {
+    tag, children: [], listeners: {}, dataset: {}, style: {}, hidden: false, checked: false, value: '', textContent: '', className: '', title: '', href: '', innerHTML: '',
+    classList: { toggle() {}, remove() {}, add() {}, contains: () => false },
+    append(...nodes) { this.children.push(...nodes.filter(n => n !== null && n !== undefined)); },
+    replaceChildren(...nodes) { this.children = nodes; },
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    click() { return Promise.all((this.listeners.click || []).map(fn => fn({ preventDefault() {}, stopPropagation() {}, target: this }))); },
+    contains: () => false,
+    querySelector: () => fakeElement(),
+    querySelectorAll: () => [],
+    closest: () => null,
+    setAttribute() {},
+    getAttribute: () => null,
+  };
+  return el;
+}
+const walk = el => [el, ...(el.children || []).flatMap(c => (typeof c === 'object' ? walk(c) : []))];
+const buttonsIn = (el, text) => walk(el).filter(e => e.tag === 'button' && e.textContent === text);
 
-test('rule 1: a row allowed by an existing rule offers nothing', () => {
-  const entry = siteEntry('a.example', 'Chat A', 'allowed');
-  assert.deepEqual(offered(settingsWith({ sites: [site('a.example')] }), [entry]), [false]);
-  assert.deepEqual(offered(settingsWith({ sites: [site('a.example', { chats: ['Chat A'] })] }), [entry]), [false]);
-  assert.deepEqual(offered(settingsWith({ sites: [site('example.com', { sub: true })] }), [siteEntry('www.example.com', 'Chat A')]), [false]);
-  assert.deepEqual(offered(settingsWith({ chats: [{ id: 'c1', name: 'Chat A', on: true }] }), [entry]), [false]);
-});
+// Loads a page (popup.js or options.js) with the given sources; sync.set calls are recorded and fire onChanged, as Chrome does
+function pageEnv({ page = 'popup.js', sources = null, sync = {}, log = [] } = {}) {
+  const elements = new Map();
+  const $ = sel => {
+    if (!elements.has(sel)) elements.set(sel, fakeElement());
+    return elements.get(sel);
+  };
+  const store = { sync: { ...structuredClone(AAM.SETTINGS_DEFAULTS), ...structuredClone(sync) }, local: { ...structuredClone(AAM.LOCAL_DEFAULTS), log: structuredClone(log) }, session: { pendingByTab: {} } };
+  const writes = [];
+  const changed = [];
+  const area = name => ({
+    get(defaults) { return Promise.resolve(structuredClone({ ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) })); },
+    set(values) {
+      if (name === 'sync') writes.push(plain(values));
+      Object.assign(store[name], structuredClone(values));
+      setImmediate(() => changed.forEach(fn => fn({}, name)));
+      return Promise.resolve();
+    },
+  });
+  const I18N = {
+    code: 'en', LANGUAGES: [{ code: 'en', label: 'English' }],
+    load: () => Promise.resolve(),
+    t(key, ...subs) {
+      let text = EN[key]?.message ?? key;
+      subs.forEach((sub, i) => { text = text.split(`$${i + 1}`).join(String(sub)); });
+      return text;
+    },
+    apply() {}, ago: () => 'just now', clock: () => '12:00',
+  };
+  const document = {
+    querySelector: $, querySelectorAll: () => [], createElement: tag => fakeElement(tag), addEventListener() {}, activeElement: null,
+  };
+  const ctx = {
+    I18N, document, URLSearchParams, URL, Blob: class {}, confirm: () => true, setTimeout, clearTimeout,
+    location: { hash: '#log', reload() {} },
+    window: { close() {}, addEventListener() {} },
+    chrome: {
+      runtime: { getManifest: () => ({ version: '1.5.0' }), openOptionsPage() {} },
+      i18n: { getUILanguage: () => 'en-US' },
+      tabs: { create() {} },
+      storage: { sync: area('sync'), local: area('local'), session: area('session'), onChanged: { addListener: fn => changed.push(fn) } },
+    },
+  };
+  vm.createContext(ctx);
+  const files = sources || [read('shared.js'), read('trust.js'), read(page)];
+  for (const source of files) vm.runInContext(source, ctx);
+  const logList = page === 'popup.js' ? '#log-list' : '#log-rows';
+  return {
+    ctx, store, writes, $,
+    run: code => vm.runInContext(code, ctx),
+    settings: () => plain(vm.runInContext('settings', ctx)),
+    rows: () => $(logList),
+  };
+}
 
-test('rule 1: in Allow everything, website rows offer nothing', () => {
-  assert.deepEqual(offered(settingsWith({ mode: 'all' }), [siteEntry('a.example', 'Chat A')]), [false]);
-  assert.deepEqual(offered(settingsWith({ mode: 'all', includeActions: true }), [siteEntry('a.example', 'Chat A')]), [false]);
-});
+const HEAD_POPUP = () => [read('shared.js'), read('trust.js'), read('popup.js')];
+const MAIN_POPUP = () => [mainFile('shared.js'), mainFile('trust.js'), mainFile('popup.js')];
 
-test('rule 1: purchase rows never offer Trust', () => {
-  assert.deepEqual(offered(settingsWith(), [siteEntry('shop.example', 'Chat A', 'handled', { purchase: true })]), [false]);
-});
+// The patch the Waiting list writes for item and scope
+async function waitingPatch(start, item, scope, sources = HEAD_POPUP()) {
+  const env = pageEnv({ sources, sync: start });
+  await flush();
+  await env.run('allowPending')(structuredClone(item), scope);
+  await flush();
+  return { writes: env.writes, local: plain(env.store.local) };
+}
 
-test('rule 1: only the newest row of a card offers Trust', () => {
-  const log = [
-    siteEntry('a.example', 'Chat A', 'pending'),
-    siteEntry('b.example', 'Chat A', 'handled'),
-    siteEntry('a.example', 'Chat A', 'handled'),
-    siteEntry('a.example', 'Chat B', 'skipped'),
-    siteEntry('b.example', 'Chat A', 'allowed'),
-  ];
-  assert.deepEqual(offered(settingsWith(), log), [true, true, false, true, false]);
-  const trusted = [siteEntry('a.example', 'Chat A', 'allowed'), siteEntry('a.example', 'Chat A', 'handled')];
-  assert.deepEqual(offered(settingsWith({ sites: [site('a.example')] }), trusted), [false, false]);
-});
+// The patch Trust on the row writes: click Trust, then the scope button, on the page's own rendered rows
+async function activityClick(env, row, pick) {
+  const [trust] = buttonsIn(env.rows(), 'Trust');
+  assert.ok(trust, `no Trust button for ${row.key}`);
+  await trust.click();
+  const label = pick === 'only' ? `Only ${row.chat}` : 'Any chat';
+  const [scope] = buttonsIn(env.rows(), label);
+  assert.ok(scope, `no ${label} button for ${row.key}`);
+  await scope.click();
+  await flush();
+}
 
-test('website rows logged before the approval data was kept offer no Trust', () => {
-  const old = siteEntry('a.example', 'Chat A');
-  for (const field of ['policy', 'approvalHost', 'mixed', 'purchase']) delete old[field];
-  assert.deepEqual(offered(settingsWith(), [old]), [false]);
-  assert.equal(AAT.planTrust(settingsWith(), old, 'any'), null);
-});
+async function activityPatch(start, row, pick, page = 'popup.js') {
+  const env = pageEnv({ page, sync: start, log: [row] });
+  await flush();
+  await activityClick(env, row, pick);
+  return env.writes;
+}
 
-test('a website row offers Trust only with a website policy type that no scan contradicted', () => {
-  for (const extra of [{ policy: '' }, { policy: UPLOAD }, { policy: POLICY }, { policy: 'connector.example.unknown' }, { mixed: true }, { approvalId: '' }]) {
-    const entry = siteEntry('a.example', 'Chat A', 'handled', extra);
-    assert.deepEqual(offered(settingsWith(), [entry]), [false], JSON.stringify(extra));
-    assert.equal(AAT.planTrust(settingsWith(), entry, 'any'), null, JSON.stringify(extra));
-  }
-  assert.deepEqual(offered(settingsWith(), [siteEntry('a.example', 'Chat A')]), [true]);
-});
-
-test('action and upload rows never offer Trust and keep main\'s label', () => {
-  const rows = [actionEntry('Post', 'Chat A'), actionEntry('Post', 'Chat B', 'pending'), uploadEntry('upload.example', 'Chat A'), uploadEntry('', 'Chat A')];
-  for (const settings of [settingsWith(), settingsWith({ mode: 'all' }), settingsWith({ mode: 'all', includeActions: true })]) {
-    assert.deepEqual(offered(settings, rows), [false, false, false, false]);
-    for (const entry of rows) for (const scope of ['any', 'only']) assert.equal(AAT.planTrust(settings, entry, scope), null);
-    const states = AAT.rowStates(settings, rows, rows);
-    assert.deepEqual(rows.map(e => states.get(e)), rows.map(() => ({ state: '' })));
-  }
-  const t = (k, v) => `${k} ${v}`;
-  assert.equal(AAT.rowLabel(uploadEntry('www.upload.example', 'Chat A'), t), AAM.cardLabel(uploadEntry('www.upload.example', 'Chat A'), t));
-  assert.equal(AAT.rowLabel(actionEntry('Post', 'Chat A'), t), 'Post');
-});
-
-test('scopes: a known chat gets Any and Only; an unknown chat gets Any only', () => {
-  assert.deepEqual(AAT.scopes(siteEntry('a.example', 'Chat A')), ['any', 'only']);
-  const unknown = siteEntry('a.example', '');
-  assert.deepEqual(AAT.scopes(unknown), ['any']);
-  assert.equal(AAT.planTrust(settingsWith(), unknown, 'only'), null);
-  const plan = AAT.planTrust(settingsWith(), unknown, 'any');
-  assert.deepEqual(grown(settingsWith(), apply(settingsWith(), plan)),
-    ['a.example|Chat A', 'a.example|Chat B', 'a.example|Chat C', 'a.example|', 'www.a.example|Chat A', 'www.a.example|Chat B', 'www.a.example|Chat C', 'www.a.example|']);
-});
-
-test('"Only Chat A" on www.a.example is shown as a.example and trusts exactly a.example and www.a.example in Chat A', () => {
-  const entry = siteEntry('www.a.example', 'Chat A');
-  assert.equal(AAT.rowLabel(entry, k => k), 'a.example');
-  const plan = AAT.planTrust(settingsWith(), entry, 'only');
-  assert.deepEqual(plan.patch.sites.map(r => [r.host, r.sub, r.chats, r.on]), [['www.a.example', false, ['Chat A'], true]]);
-  assert.deepEqual(grown(settingsWith(), apply(settingsWith(), plan)), ['a.example|Chat A', 'www.a.example|Chat A']);
-});
-
-// The host is stored as normalizeHost gives it and the matcher strips one www, so a rule covers its own card and the hosts
-// normalizeHost-equivalent to it: a.example and www.a.example are one site, www.www.a.example is only itself
-test('a double-www host is stored as is and covers only itself', () => {
-  const covers = { 'a.example': ['a.example', 'www.a.example'], 'www.a.example': ['a.example', 'www.a.example'], 'www.www.a.example': ['www.www.a.example'] };
-  for (const [raw, hosts] of Object.entries(covers)) {
-    const entry = siteEntry(raw, 'Chat A');
-    const plan = AAT.planTrust(settingsWith(), entry, 'only');
-    assert.equal(plan.patch.sites[0].host, raw);
-    const after = apply(settingsWith(), plan);
-    assert.ok(AAM.isTrusted(after, entry), raw);
-    assert.deepEqual(grown(settingsWith(), after), hosts.map(h => `${h}|Chat A`), raw);
-  }
-  assert.equal(AAT.rowLabel(siteEntry('www.www.a.example', 'Chat A'), k => k), 'www.www.a.example');
-});
-
-test('an older purchase row of the same card never shows Trusted or Undo', () => {
-  const newest = siteEntry('a.example', 'Chat A');
-  const purchase = siteEntry('a.example', 'Chat A', 'handled', { purchase: true, ts: 0 });
-  assert.equal(newest.key, purchase.key);
-  const log = [newest, purchase];
-  const plan = AAT.planTrust(settingsWith(), newest, 'only');
-  const states = AAT.rowStates(apply(settingsWith(), plan), log, log, { last: plan.change });
-  assert.deepEqual(log.map(e => states.get(e)), [{ state: 'trusted', undo: true }, { state: '' }]);
-});
-
-test('a disabled rule with another scope is left alone and a new rule is appended', () => {
-  const sites = [site('a.example', { sub: true, on: false }), site('a.example', { id: 's-2', chats: ['Chat B'], on: false })];
-  const plan = AAT.planTrust(settingsWith({ sites }), siteEntry('a.example', 'Chat A'), 'only');
-  assert.deepEqual(plan.patch.sites.slice(0, 2), sites);
-  assert.deepEqual(plan.patch.sites.slice(2).map(r => [r.host, r.sub, r.chats]), [['a.example', false, ['Chat A']]]);
-});
-
-test('merge: a disabled rule whose host, sub and chats are exactly the pick is turned back on', () => {
-  const sites = [site('www.a.example', { chats: ['Chat A'], on: false })];
-  const plan = AAT.planTrust(settingsWith({ sites }), siteEntry('a.example', 'Chat A'), 'only');
-  assert.deepEqual(plan.patch.sites, [{ ...sites[0], on: true }]);
-  assert.deepEqual(plan.change.prev, sites[0]);
-});
-
-test('merge: "only" adds the chat to an exact rule limited to other chats; "any" appends an any-chat rule', () => {
-  const sites = [site('a.example', { chats: ['Chat B'] })];
-  const entry = siteEntry('a.example', 'Chat A');
-  assert.deepEqual(AAT.planTrust(settingsWith({ sites }), entry, 'only').patch.sites, [{ ...sites[0], chats: ['Chat B', 'Chat A'] }]);
-  const any = AAT.planTrust(settingsWith({ sites }), entry, 'any').patch.sites;
-  assert.deepEqual(any[0], sites[0]);
-  assert.deepEqual(any.slice(1).map(r => [r.host, r.chats]), [['a.example', []]]);
-});
-
-test('merge: an enabled any-chat rule means no button and the rule is never touched', () => {
-  assert.equal(AAT.planTrust(settingsWith({ sites: [site('a.example')] }), siteEntry('a.example', 'Chat A'), 'only'), null);
-  const disabled = [site('a.example', { on: false })];
-  const plan = AAT.planTrust(settingsWith({ sites: disabled }), siteEntry('a.example', 'Chat A'), 'only');
-  assert.deepEqual(plan.patch.sites[0], disabled[0]);
-  assert.deepEqual(plan.patch.sites[1].chats, ['Chat A']);
-});
-
-test('a subdomain rule limited to Chat B stays; Chat A gets an exact-host rule', () => {
-  const sites = [site('a.example', { sub: true, chats: ['Chat B'] })];
-  const before = settingsWith({ sites });
-  const entry = siteEntry('a.example', 'Chat A');
-  assert.deepEqual(offered(before, [entry]), [true]);
-  const plan = AAT.planTrust(before, entry, 'only');
-  assert.deepEqual(plan.patch.sites[0], sites[0]);
-  assert.deepEqual(grown(before, apply(before, plan)), ['a.example|Chat A', 'www.a.example|Chat A']);
-});
-
-test('duplicate ids are never the target, and a new rule gets an id nobody has', () => {
-  const sites = [site('x.example', { id: 'dup' }), site('y.example', { id: 'dup' }), site('a.example', { id: 'dup2', on: false, chats: ['Chat A'] }), site('a.example', { id: 'dup2', host: 'z.example' })];
-  const before = settingsWith({ sites });
-  const plan = AAT.planTrust(before, siteEntry('a.example', 'Chat A'), 'only');
-  assert.deepEqual(plan.patch.sites.slice(0, 4), sites);
-  const added = plan.patch.sites[4];
-  assert.ok(!['dup', 'dup2'].includes(added.id));
-  assert.equal(plan.change.id, added.id);
-  assert.deepEqual(AAT.planUndo(apply(before, plan), plan.change).sites, sites);
-});
-
-// Over every starting state and pick, the trusted probes grow by at most the probes the pick names, written out literally
-test('never wider than the pick, for every starting rule', () => {
-  const starts = [
-    [], [site('a.example', { on: false })], [site('a.example', { on: false, sub: true })], [site('a.example', { chats: ['Chat B'] })],
-    [site('a.example', { chats: ['Chat B'], on: false })], [site('a.example', { sub: true, chats: ['Chat B'] })],
-    [site('www.a.example', { on: false, sub: true })], [site('a.example', { on: false, chats: ['Chat A'] })],
-    [site('a.example', { id: 'd' }), site('b.example', { id: 'd', on: false })], [site('www.www.a.example', { chats: ['Chat B'] })],
-  ];
-  const pick = { 'a.example': ['a.example', 'www.a.example'], 'www.a.example': ['a.example', 'www.a.example'], 'www.www.a.example': ['www.www.a.example'] };
-  let checked = 0;
-  for (const start of starts) {
-    for (const host of Object.keys(pick)) {
-      for (const scope of ['any', 'only']) {
-        const before = settingsWith({ sites: start });
-        const plan = AAT.planTrust(before, siteEntry(host, 'Chat A'), scope);
-        if (!plan) continue;
-        checked++;
-        for (const id of grown(before, apply(before, plan))) {
-          const [h, chat] = id.split('|');
-          assert.ok(pick[host].includes(h) && (scope === 'any' || chat === 'Chat A'), `${JSON.stringify(start)} ${host} ${scope}: ${id}`);
+test('the patch from Trust on a row equals the Waiting list\'s for the same card and scope, in the popup and Settings', async () => {
+  let compared = 0;
+  for (const kind of KINDS) {
+    for (const chat of CHATS) {
+      for (const [name, start] of Object.entries(START)) {
+        const { item, row } = card(kind, chat);
+        assert.ok(AAT.offers(settingsWith(start), [row]).has(row), `${kind} ${chat} ${name} offers Trust`);
+        for (const pick of AAT.picks(row)) {
+          const what = `${kind} "${chat}" ${name} ${pick}`;
+          const waiting = (await waitingPatch(start, item, waitingScope(row, pick))).writes;
+          assert.equal(waiting.length, 1, what);
+          for (const page of ['popup.js', 'options.js']) {
+            const activity = await activityPatch(start, row, pick, page);
+            assert.equal(activity.length, 1, `${what} ${page}`);
+            assert.deepEqual(normalize(activity[0], start), normalize(waiting[0], start), `${what} ${page}`);
+          }
+          compared++;
         }
       }
     }
   }
-  assert.ok(checked > 40);
+  assert.equal(compared, KINDS.length * Object.keys(START).length * 3);
 });
 
-test('undo removes a rule the click created', () => {
-  const before = settingsWith({ sites: [site('b.example')] });
-  const plan = AAT.planTrust(before, siteEntry('a.example', 'Chat A'), 'any');
-  assert.deepEqual(AAT.planUndo(apply(before, plan), plan.change).sites, before.sites);
+test('the pure plan matches what the pages write', () => {
+  for (const kind of KINDS) {
+    for (const [name, start] of Object.entries(START)) {
+      const { item, row } = card(kind, 'Chat A');
+      for (const pick of ['any', 'only']) {
+        const plan = AAT.trustPlan(settingsWith(start), row, pick);
+        const expected = AAM.ruleChange(settingsWith(start), item, waitingScope(row, pick));
+        assert.deepEqual(normalize(plan.patch, start), normalize(expected, start), `${kind} ${name} ${pick}`);
+      }
+    }
+  }
 });
 
-test('undo puts back the earlier state of a reused rule', () => {
-  const sites = [site('a.example', { chats: ['Chat B'] }), site('b.example')];
-  const before = settingsWith({ sites });
-  const plan = AAT.planTrust(before, siteEntry('a.example', 'Chat A'), 'only');
-  assert.deepEqual(AAT.planUndo(apply(before, plan), plan.change).sites, sites);
-  const off = [site('a.example', { chats: ['Chat A'], on: false })];
-  const reenable = AAT.planTrust(settingsWith({ sites: off }), siteEntry('a.example', 'Chat A'), 'only');
-  assert.deepEqual(AAT.planUndo(reenable.patch, reenable.change).sites, off);
+test('the Waiting list writes what it wrote on main, for every scope', { skip: NO_MAIN }, async () => {
+  for (const kind of KINDS) {
+    for (const chat of CHATS) {
+      for (const [name, start] of Object.entries(START)) {
+        const { item } = card(kind, chat);
+        const scopes = ['once', ...(chat ? ['chat'] : []), ...(item.host ? ['site', ...(chat ? ['siteChat'] : [])] : ['action', ...(chat ? ['actionChat'] : [])])];
+        for (const scope of scopes) {
+          const head = await waitingPatch(start, item, scope);
+          const main = await waitingPatch(start, item, scope, MAIN_POPUP());
+          const what = `${kind} "${chat}" ${name} ${scope}`;
+          assert.deepEqual(head.writes.map(w => normalize(w, start)), main.writes.map(w => normalize(w, start)), what);
+          assert.deepEqual(head.local.allowOnce, main.local.allowOnce, what);
+        }
+      }
+    }
+  }
 });
 
-test('undo does nothing once that rule was changed or deleted elsewhere', () => {
-  const before = settingsWith({ sites: [site('a.example', { chats: ['Chat B'] })] });
-  const merged = AAT.planTrust(before, siteEntry('a.example', 'Chat A'), 'only');
-  assert.equal(AAT.planUndo({ sites: [{ ...merged.patch.sites[0], chats: ['Chat A', 'Chat C'] }] }, merged.change), null);
-  const created = AAT.planTrust(settingsWith(), siteEntry('n.example', 'Chat A'), 'only');
-  assert.equal(AAT.planUndo({ sites: [{ ...created.patch.sites[0], chats: ['Chat A', 'Chat C'] }] }, created.change), null);
-  assert.equal(AAT.planUndo({ sites: [] }, created.change), null);
-  const reordered = Object.fromEntries(Object.entries(created.patch.sites[0]).reverse());
-  assert.deepEqual(AAT.planUndo({ sites: [reordered] }, created.change).sites, []);
+test('the popup\'s Waiting list and Trust both write through saveSettings: the page copy updates with the same patch', async () => {
+  const { item, row } = card('action', 'Chat A');
+  const env = pageEnv({ log: [row] });
+  await flush();
+  await activityClick(env, row, 'only');
+  assert.deepEqual(env.settings().actions, env.store.sync.actions);
+  assert.deepEqual(Object.keys(env.writes[0]), ['actions']);
+  const waiting = pageEnv();
+  await flush();
+  await waiting.run('allowPending')(structuredClone(item), 'actionChat');
+  assert.deepEqual(Object.keys(waiting.writes[0]), ['actions']);
 });
 
-function fakeStorage(initial) {
-  const data = structuredClone(initial);
-  return {
-    data,
-    async get(defaults) { return structuredClone(Object.fromEntries(Object.keys(defaults).map(k => [k, k in data ? data[k] : defaults[k]]))); },
-    async set(values) { Object.assign(data, structuredClone(values)); },
-  };
-}
-
-test('trust and undo write over the stored list, not the page copy, and keep changes made elsewhere', async () => {
-  const storage = fakeStorage(settingsWith({ sites: [site('a.example', { chats: ['Chat B'] }), site('c.example')] }));
-  // Another page turned c.example off after this page loaded; the page copy still has it on
-  storage.data.sites[1].on = false;
-  const created = await AAT.trust(storage, siteEntry('n.example', 'Chat A'), 'only');
-  const merged = await AAT.trust(storage, siteEntry('a.example', 'Chat A'), 'only');
-  assert.equal(storage.data.sites[1].on, false);
-  storage.data.sites.push(site('d.example'));
-  storage.data.mode = 'all';
-  assert.equal(await AAT.undo(storage, merged), true);
-  assert.deepEqual(storage.data.sites.map(s => [s.host, s.chats, s.on]), [['a.example', ['Chat B'], true], ['c.example', [], false], ['n.example', ['Chat A'], true], ['d.example', [], true]]);
-  assert.equal(storage.data.mode, 'all');
-  storage.data.sites[2].chats.push('Chat C');
-  assert.equal(await AAT.undo(storage, created), false);
-  assert.deepEqual(storage.data.sites.map(s => s.host), ['a.example', 'c.example', 'n.example', 'd.example']);
+test('trust.js never writes storage or messages the background itself', () => {
+  const source = read('trust.js');
+  assert.doesNotMatch(source, /chrome\./);
+  assert.doesNotMatch(source, /storage/);
 });
 
-test('trust does nothing when the stored settings already cover the card', async () => {
-  const storage = fakeStorage(settingsWith({ sites: [site('a.example')] }));
-  assert.equal(await AAT.trust(storage, siteEntry('a.example', 'Chat A'), 'only'), null);
-  assert.deepEqual(storage.data.sites, [site('a.example')]);
+// Offer rule
+
+const offered = (settings, log) => log.map(e => AAT.offers(settingsWith(settings), log).has(e));
+
+test('rows of every result offer Trust while the card would still ask', () => {
+  for (const kind of KINDS) {
+    for (const result of ['pending', 'handled', 'skipped', 'allowed']) {
+      assert.deepEqual(offered({}, [card(kind, 'Chat A', { result }).row]), [true], `${kind} ${result}`);
+    }
+  }
 });
 
-test('the Waiting list merge in shared.js is as on main: a disabled rule keeps its old scope when re-enabled', () => {
-  const [rule] = AAM.addSiteRule([site('a.example', { sub: true, on: false })], 'a.example', { chat: 'Chat A' });
-  assert.deepEqual([rule.sub, rule.chats, rule.on], [true, [], true]);
+test('rows written before 1.5.0 (no purchase field) offer nothing; a 1.5.0 row with an unknown purchase state does', () => {
+  for (const kind of KINDS) {
+    const { row } = card(kind, 'Chat A');
+    const { purchase, ...old } = row;
+    assert.deepEqual(offered({}, [old]), [false], kind);
+    assert.deepEqual(offered({}, [{ ...row, purchase: null }]), [true], kind);
+  }
+});
+
+test('purchase rows offer nothing, by muse\'s flag or by wording', () => {
+  for (const kind of KINDS) assert.deepEqual(offered({}, [card(kind, 'Chat A', { purchase: true }).row]), [false], kind);
+  const checkout = { ...card('action', 'Chat A').row, title: 'Place an order on Example', action: 'Place an order on Example' };
+  checkout.key = AAM.cardKey(checkout);
+  assert.deepEqual(offered({}, [checkout]), [false]);
+});
+
+test('Allow everything covers website and upload rows, and action rows only with includeActions', () => {
+  const rows = KINDS.map(kind => card(kind, 'Chat A').row);
+  assert.deepEqual(offered({ mode: 'all' }, rows), [false, true, false]);
+  assert.deepEqual(offered({ mode: 'all', includeActions: true }, rows), [false, false, false]);
+  assert.deepEqual(offered({ mode: 'trusted', includeActions: true }, rows), [true, true, true]);
+});
+
+test('rows a rule already covers offer nothing', () => {
+  const [website, action, upload] = KINDS.map(kind => card(kind, 'Chat A').row);
+  assert.deepEqual(offered({ sites: [rule('s', { host: 'a.example', sub: true })] }, [website]), [false]);
+  assert.deepEqual(offered({ sites: [rule('s', { host: 'shop.a.example', chats: ['Chat A'] })] }, [website]), [false]);
+  assert.deepEqual(offered({ actions: [rule('a', { title: 'Other title', policy: POST })] }, [action]), [false]);
+  assert.deepEqual(offered({ actions: [rule('a', { title: 'Other', policy: UPLOAD, site: 'b.example', sub: true })] }, [upload]), [false]);
+  assert.deepEqual(offered({ chats: [{ id: 'c', name: 'Chat A', on: true }] }, [website, action, upload]), [false, false, false]);
+});
+
+test('only the newest row of a card offers Trust', () => {
+  const { row } = card('website', 'Chat A');
+  const older = { ...row, ts: 500, result: 'pending' };
+  assert.deepEqual(offered({}, [row, older]), [true, false]);
+  // A newest row that offers nothing leaves the older ones without the button too
+  assert.deepEqual(offered({}, [{ ...row, purchase: true }, older]), [false, false]);
+  const other = card('website', 'Chat B').row;
+  assert.deepEqual(offered({}, [row, other, older]), [true, true, false]);
+});
+
+test('rows without what the Waiting list needs offer nothing', () => {
+  const { row } = card('action', 'Chat A');
+  assert.deepEqual(offered({}, [{ ...row, action: '', title: '' }]), [false]);
+});
+
+test('a row from an unknown chat offers Any chat only; known chats get both', () => {
+  for (const kind of KINDS) {
+    assert.deepEqual(AAT.picks(card(kind, '').row), ['any']);
+    assert.deepEqual(AAT.picks(card(kind, 'Chat A').row), ['any', 'only']);
+    assert.equal(AAT.trustPlan(settingsWith(), card(kind, '').row, 'only'), null);
+  }
+  assert.equal(AAT.trustPlan(settingsWith(), card('website', 'Chat A').row, 'chat'), null);
+  assert.equal(AAT.trustPlan(settingsWith(), card('website', 'Chat A').row, 'once'), null);
+});
+
+test('the popup shows the scope buttons, the action note only on action and upload rows, and Cancel', async () => {
+  for (const kind of KINDS) {
+    const { row } = card(kind, 'Chat A');
+    const env = pageEnv({ log: [row] });
+    await flush();
+    await buttonsIn(env.rows(), 'Trust')[0].click();
+    const all = walk(env.rows());
+    assert.equal(buttonsIn(env.rows(), 'Any chat').length, 1);
+    assert.equal(buttonsIn(env.rows(), 'Only Chat A').length, 1);
+    assert.equal(all.some(e => e.textContent === EN.trustActionNote.message), kind !== 'website', kind);
+    await buttonsIn(env.rows(), 'Cancel')[0].click();
+    assert.equal(buttonsIn(env.rows(), 'Any chat').length, 0);
+    assert.equal(env.writes.length, 0);
+  }
+});
+
+// One rule per click, and Undo
+
+// Rules at the same position that differ; a click only edits in place or appends
+const changedRules = (before, after) => after.filter((r, i) => JSON.stringify(r) !== JSON.stringify(before[i]));
+
+test('each click changes exactly one rule and Undo puts back exactly that rule', async () => {
+  for (const kind of KINDS) {
+    for (const [name, start] of Object.entries(START)) {
+      for (const pick of ['any', 'only']) {
+        const { row } = card(kind, 'Chat A');
+        const list = row.host ? 'sites' : 'actions';
+        const env = pageEnv({ sync: start, log: [row] });
+        await flush();
+        const before = env.settings();
+        await activityClick(env, row, pick);
+        const after = env.settings();
+        const what = `${kind} ${name} ${pick}`;
+        assert.equal(changedRules(before[list], after[list]).length, 1, what);
+        assert.ok(after[list].length - before[list].length <= 1, what);
+        for (const other of ['sites', 'actions', 'chats'].filter(l => l !== list)) assert.deepEqual(after[other], before[other], what);
+        const text = walk(env.rows()).map(e => e.textContent);
+        assert.ok(text.includes('Trusted'), what);
+        const [undo] = buttonsIn(env.rows(), 'Undo');
+        assert.ok(undo, what);
+        await undo.click();
+        await flush();
+        assert.deepEqual(env.store.sync[list], before[list], what);
+        assert.deepEqual(env.settings(), before, what);
+        assert.equal(env.writes.length, 2, what);
+        assert.deepEqual(Object.keys(env.writes[1]), [list], what);
+        assert.equal(buttonsIn(env.rows(), 'Trust').length, 1, what);
+      }
+    }
+  }
+});
+
+test('Undo does nothing once that rule changed elsewhere, and the row keeps Trusted without Undo', async () => {
+  const { row } = card('website', 'Chat A');
+  const env = pageEnv({ sync: START.otherChats, log: [row] });
+  await flush();
+  await activityClick(env, row, 'only');
+  const [undo] = buttonsIn(env.rows(), 'Undo');
+  // Another page widens the same rule to every chat; this page's onChanged reloads it
+  const sites = env.store.sync.sites.map(s => (s.id === 's1' ? { ...s, chats: [] } : s));
+  await env.run('chrome').storage.sync.set({ sites });
+  await flush();
+  assert.equal(buttonsIn(env.rows(), 'Undo').length, 0);
+  assert.ok(walk(env.rows()).some(e => e.textContent === 'Trusted'));
+  const writes = env.writes.length;
+  await undo.click();
+  await flush();
+  assert.equal(env.writes.length, writes);
+  assert.deepEqual(env.store.sync.sites, sites);
+});
+
+test('Undo of a rule the click added removes it, and leaves rules added elsewhere since', async () => {
+  const { row } = card('action', 'Chat A');
+  const env = pageEnv({ log: [row] });
+  await flush();
+  await activityClick(env, row, 'any');
+  const added = env.store.sync.actions[0];
+  const elsewhere = rule('x1', { title: 'Something else', policy: 'connector.example.other' });
+  await env.run('chrome').storage.sync.set({ actions: [...env.store.sync.actions, elsewhere] });
+  await flush();
+  await buttonsIn(env.rows(), 'Undo')[0].click();
+  await flush();
+  assert.deepEqual(env.store.sync.actions, [elsewhere]);
+  assert.ok(added.id);
+});
+
+test('Undo lasts until the next Trust click on the page', async () => {
+  const first = card('website', 'Chat A').row;
+  const second = { ...card('action', 'Chat A').row, ts: 2000 };
+  const env = pageEnv({ log: [second, first] });
+  await flush();
+  const [, trustFirst] = buttonsIn(env.rows(), 'Trust');
+  await trustFirst.click();
+  await buttonsIn(env.rows(), 'Any chat')[0].click();
+  await flush();
+  assert.equal(buttonsIn(env.rows(), 'Undo').length, 1);
+  await buttonsIn(env.rows(), 'Trust')[0].click();
+  await buttonsIn(env.rows(), 'Any chat')[0].click();
+  await flush();
+  assert.equal(buttonsIn(env.rows(), 'Undo').length, 1);
+  assert.equal(env.store.sync.sites.length, 1);
+  await buttonsIn(env.rows(), 'Undo')[0].click();
+  await flush();
+  assert.equal(env.store.sync.actions.length, 0);
+  assert.equal(env.store.sync.sites.length, 1);
+});
+
+test('after Trust every row of that card shows Trusted, Undo on the first; purchase rows of the key never do', () => {
+  const { row } = card('website', 'Chat A');
+  const older = { ...row, ts: 500 };
+  const bought = { ...row, ts: 400, purchase: true };
+  const settings = settingsWith();
+  const plan = AAT.trustPlan(settings, row, 'any');
+  const after = { ...settings, ...plan.patch };
+  const log = [row, older, bought];
+  const states = AAT.rowStates(after, log, log, { last: plan.change });
+  assert.deepEqual(log.map(e => states.get(e)), [{ state: 'trusted', undo: true }, { state: 'trusted', undo: false }, { state: '' }]);
+});
+
+// Click decisions
+
+test('isTrusted and canAutoApprove give main\'s answers for cards and settings with no Activity-created rule', { skip: NO_MAIN }, () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(`${mainFile('shared.js')}\n${mainFile('guard.js')}\nthis.MAIN = { AAM, AAG };`, ctx);
+  const { AAM: mainAAM, AAG: mainAAG } = ctx.MAIN;
+  const cards = KINDS.flatMap(kind => CHATS.flatMap(chat => [card(kind, chat).item, { ...card(kind, chat).item, purchase: null }, { ...card(kind, chat).item, purchase: true }]));
+  cards.push({ ...card('website', 'Chat A').item, host: 'www.shop.a.example' }, { ...card('upload', 'Chat A').item, site: 'b.example' });
+  const settingsList = [
+    ...Object.values(START),
+    { mode: 'all' }, { mode: 'all', includeActions: true },
+    { chats: [{ id: 'c', name: 'Chat A', on: true }] },
+    { sites: [rule('s', { host: 'a.example', sub: true })], actions: [rule('a', { title: 'Post to Example' }), rule('u', { title: 'x', policy: UPLOAD, site: 'b.example', sub: true })] },
+  ].map(settingsWith);
+  let checked = 0;
+  for (const settings of settingsList) {
+    for (const c of cards) {
+      assert.equal(AAM.isTrusted(settings, c), mainAAM.isTrusted(settings, c));
+      for (const once of [false, true]) assert.equal(AAG.canAutoApprove(settings, c, once), mainAAG.canAutoApprove(settings, c, once));
+      checked++;
+    }
+  }
+  assert.ok(checked > 100);
 });

@@ -417,12 +417,9 @@ test('log entries store the policy and purchase state of waiting and approved ca
   assert.deepEqual([allowedEntry.result, allowedEntry.policy, allowedEntry.purchase], ['allowed', 'connector.example.post.create', false]);
 });
 
-// Card -> parseCard -> log entry -> Trust offer. No muse website policy type is known yet, so these tests stand one in
-const AAT = require('../trust.js');
+// Card -> parseCard -> log entry: the approval data each row keeps. SITE stands in for a muse website policy type
 const SITE = 'connector.example.site.open';
 const UPLOAD = 'connector.browser.page.upload';
-AAT.SITE_POLICIES.push(SITE);
-const offered = entry => AAT.offers(AAM.SETTINGS_DEFAULTS, [entry]).size === 1;
 
 // A chat card with the bridge.js attributes given; set() changes them as a later bridge read would, and onMark runs on each
 // fresh mark request
@@ -465,26 +462,23 @@ async function loggedRow(text, marks) {
 const ACCESS = 'Access a.example? This task is from Chat A.';
 const OPEN_UPLOAD = 'Open a.example to upload a file? This task is from Chat A.';
 
-test('a card titled "open <host>" whose policy is an upload is logged with that policy and offers no Trust', async () => {
+test('a card titled "open <host>" whose policy is an upload is logged with that policy', async () => {
   const entry = await loggedRow(OPEN_UPLOAD, { policy: UPLOAD, host: 'browser' });
   assert.deepEqual([entry.host, entry.policy, entry.approvalHost, entry.mixed, entry.result], ['a.example', UPLOAD, 'browser', false, 'pending']);
   assert.equal(AAM.parseCard('Open a.example to upload a file?', '', UPLOAD, 'a.example').policy, '');
-  assert.equal(offered(entry), false);
 });
 
-test('without a website policy type from muse a row offers no Trust: none read, an upload title, or an unknown type', async () => {
+test('a website row logs the policy type and host muse gave, or none', async () => {
   for (const [text, marks] of [[ACCESS, {}], [OPEN_UPLOAD, {}], [ACCESS, { host: 'a.example' }], [ACCESS, { policy: 'connector.example.unknown' }]]) {
     const entry = await loggedRow(text, marks);
     assert.equal(entry.host, 'a.example');
-    assert.equal(offered(entry), false, `${text} ${JSON.stringify(marks)}`);
   }
   const site = await loggedRow(ACCESS, { policy: SITE, host: 'a.example' });
   assert.deepEqual([site.policy, site.approvalHost, site.chat], [SITE, 'a.example', 'Chat A']);
-  assert.equal(offered(site), true);
 });
 
 // Browser connector approvals that can name a site in their title are not website access
-test('goto and download connector cards that name a site get no site Trust', async () => {
+test('goto and download connector cards that name a site are logged with their policy', async () => {
   const cards = [
     ['Open a.example? This task is from Chat A.', 'connector.browser.page.goto'],
     ['Access a.example? This task is from Chat A.', 'connector.browser.page.goto'],
@@ -493,31 +487,29 @@ test('goto and download connector cards that name a site get no site Trust', asy
   for (const [text, policy] of cards) {
     const entry = await loggedRow(text, { policy, host: 'browser' });
     assert.deepEqual([entry.host, entry.policy], ['a.example', policy], text);
-    assert.equal(offered(entry), false, text);
   }
 });
 
 test('a waiting card read without data first gets the data of a later scan on its one log row', async () => {
   const card = siteCard(ACCESS);
   const [first] = await card.scan();
-  assert.deepEqual([first.policy, first.approvalHost, offered(first)], ['', '', false]);
+  assert.deepEqual([first.policy, first.approvalHost], ['', '']);
   const log = await card.scan({ policy: SITE, host: 'a.example' });
   assert.equal(log.length, 1);
   assert.deepEqual([log[0].result, log[0].policy, log[0].approvalHost, log[0].mixed], ['pending', SITE, 'a.example', false]);
-  assert.equal(offered(log[0]), true);
   // A later scan that reads nothing keeps what was read
   const [kept] = await card.scan({});
-  assert.deepEqual([kept.policy, kept.approvalHost, offered(kept)], [SITE, 'a.example', true]);
+  assert.deepEqual([kept.policy, kept.approvalHost], [SITE, 'a.example']);
 });
 
-test('scans that disagree mark the row mixed for good, and it offers no Trust', async () => {
+test('scans that disagree mark the row mixed for good', async () => {
   for (const [before, after] of [[{ policy: SITE }, { policy: UPLOAD }], [{ policy: UPLOAD }, { policy: SITE }], [{ policy: SITE, host: 'a.example' }, { policy: SITE, host: 'browser' }]]) {
     const card = siteCard(ACCESS, before);
     await card.scan();
     const [mixed] = await card.scan(after);
-    assert.deepEqual([mixed.mixed, offered(mixed)], [true, false], JSON.stringify([before, after]));
+    assert.equal(mixed.mixed, true, JSON.stringify([before, after]));
     const [again] = await card.scan(before);
-    assert.deepEqual([again.mixed, offered(again)], [true, false]);
+    assert.equal(again.mixed, true);
   }
 });
 
@@ -528,7 +520,6 @@ test('an approved row keeps the evidence read while it waited, never relaxed by 
     card.trustSite();
     const [entry] = await card.scan(clicked);
     assert.deepEqual([entry.result, entry.policy, entry.mixed], ['allowed', policy, mixed]);
-    assert.equal(offered(entry), !mixed);
   }
 });
 
@@ -540,7 +531,7 @@ test('a later read fills only the row its own approval wrote, never another tab\
   card.store.local.log = [other, ...card.store.local.log];
   const log = await card.scan({ policy: SITE, host: 'a.example' });
   assert.equal(log.length, 2);
-  assert.deepEqual([log[0].approvalId, log[0].policy, log[0].approvalHost, offered(log[0])], ['appr-test-81', 'connector.example.unknown', '', false]);
+  assert.deepEqual([log[0].approvalId, log[0].policy, log[0].approvalHost], ['appr-test-81', 'connector.example.unknown', '']);
   assert.deepEqual([log[1].approvalId, log[1].policy, log[1].approvalHost], ['appr-test-80', SITE, 'a.example']);
 });
 
@@ -549,7 +540,7 @@ test('a card first read without an approval id is never filled by a later read',
   const [first] = await card.scan();
   assert.deepEqual([first.result, first.approvalId, first.policy], ['pending', '', '']);
   const [after] = await card.scan({ policy: SITE, host: 'a.example' });
-  assert.deepEqual([after.approvalId, after.policy, after.approvalHost, offered(after)], ['', '', '', false]);
+  assert.deepEqual([after.approvalId, after.policy, after.approvalHost], ['', '', '']);
 });
 
 test('two cards with one key in one scan make a mixed row unless they hold the same approval id', async () => {
@@ -565,7 +556,7 @@ test('two cards with one key in one scan make a mixed row unless they hold the s
     ]));
     const log = await card.scan();
     assert.equal(log.length, 1, id);
-    assert.deepEqual([log[0].mixed, offered(log[0])], [mixed, !mixed], id);
+    assert.equal(log[0].mixed, mixed, id);
   }
 });
 
@@ -579,7 +570,6 @@ test('an approved row merges the pre-click re-read: a policy or host that change
     const [entry] = await card.scan();
     assert.ok(marks >= 2);
     assert.deepEqual([entry.result, entry.mixed], ['allowed', mixed], JSON.stringify(change));
-    assert.equal(offered(entry), !mixed);
   }
 });
 
@@ -587,13 +577,13 @@ test('a purchase seen on any read stays a purchase on the row', async () => {
   const waiting = siteCard(ACCESS, { policy: SITE, purchase: true });
   await waiting.scan();
   const [kept] = await waiting.scan({ policy: SITE, purchase: false });
-  assert.deepEqual([kept.result, kept.purchase, offered(kept)], ['pending', true, false]);
+  assert.deepEqual([kept.result, kept.purchase], ['pending', true]);
 
   const later = siteCard(ACCESS, { policy: SITE });
   const [before] = await later.scan();
   assert.equal(before.purchase, false);
   const [filled] = await later.scan({ policy: SITE, purchase: true });
-  assert.deepEqual([filled.purchase, offered(filled)], [true, false]);
+  assert.equal(filled.purchase, true);
 
   const approved = siteCard(ACCESS, { policy: SITE, purchase: true });
   await approved.scan();
@@ -610,7 +600,6 @@ test('an approved row is mixed when what was read while it waited is not the sam
     card.trustSite();
     const [entry] = await card.scan({ policy: SITE, host: 'a.example' });
     assert.deepEqual([entry.result, entry.approvalId, entry.mixed], ['allowed', 'appr-test-80', mixed], waitedId);
-    assert.equal(offered(entry), !mixed);
   }
   // A later waiting read with an id does not make the id-less first read count
   const card = siteCard(ACCESS, { id: '' });
@@ -630,7 +619,6 @@ test('a purchase seen by the re-read that refuses the click stays on the card\'s
   card.hooks.onMark = el => { if (++marks === 2) el.setAttribute('data-maa-purchase', '1'); };
   const log = await card.scan();
   assert.deepEqual(Array.from(log, e => [e.result, e.purchase]), [['handled', true]]);
-  assert.equal(offered(log[0]), false);
   // Back to waiting on the next scan, read without the purchase: the new row of that approval keeps it
   card.hooks.onMark = () => {};
   vm.runInContext('settings.sites = []', card.ctx);
@@ -650,10 +638,106 @@ test('an approved row merges the rows another tab wrote for the same approval id
   }
 });
 
-test('a row whose first read had a site policy but no approval id is never trustable', async () => {
-  const card = siteCard(ACCESS, { id: '', policy: SITE, host: 'a.example' });
-  const [first] = await card.scan();
-  assert.deepEqual([first.approvalId, first.policy, offered(first)], ['', SITE, false]);
-  const [after] = await card.scan({ policy: SITE, host: 'a.example' });
-  assert.deepEqual([after.approvalId, offered(after)], ['', false]);
+// Issue: saving a rule for a waiting card logged 'handled' (the card left the waiting set) and then 'allowed' (the click).
+// One approval now ends as one 'allowed' row, whether the rule came from the Waiting list or from Trust on an activity row
+const AAT = require('../trust.js');
+const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
+const rowsOf = (log, key) => Array.from(log.filter(e => e.key === key), e => e.result);
+
+async function approveAfterTrust(makeCard, ruleFrom) {
+  makeDocument();
+  fakeBridge();
+  const buttons = makeCard();
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  const [row] = loaded.store.local.log;
+  assert.equal(row.result, 'pending');
+  const [item] = Array.from(loaded.reports.filter(r => r.type === 'pending').at(-1).items);
+  const settings = vm.runInContext('settings', loaded.ctx);
+  Object.assign(settings, ruleFrom({ settings, item, row }));
+  loaded.ctx.scan();
+  await settle();
+  return { buttons, log: loaded.store.local.log, key: row.key, loaded };
+}
+
+const siteButtonsCard = () => {
+  const card = new El('div', { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': 'chat', 'data-maa-state': 'clean', 'data-maa-approval-id': 'appr-test-90', 'data-maa-policy': SITE }, [
+    new El('p', {}, [], ACCESS),
+    new El('div', {}, [
+      new El('button', { ...optAttrs('allow_once', 'allow_once'), 'data-hatch-approval-primary-action': 'true' }, [], 'Allow'),
+      new El('button', optAttrs('deny', 'deny_for_this_task'), [], 'Deny'),
+    ]),
+  ]);
+  doc.body.append(card);
+  return card.children[1].children;
+};
+
+const PATHS = {
+  waiting: ({ settings, item, row }) => AAM.ruleChange(settings, item, row.host ? 'site' : 'action'),
+  activity: ({ settings, row }) => AAT.trustPlan(settings, row, 'any').patch,
+};
+
+test('one approval after a rule is saved from the Waiting list or an activity row logs one allowed row', async () => {
+  for (const [kind, makeCard] of [['website', siteButtonsCard], ['action', postCard]]) {
+    for (const [path, ruleFrom] of Object.entries(PATHS)) {
+      const { buttons, log, key } = await approveAfterTrust(makeCard, ruleFrom);
+      assert.equal(buttons[0].clicks, 1, `${kind} ${path}`);
+      assert.deepEqual(rowsOf(log, key), ['allowed'], `${kind} ${path}`);
+      assert.equal(log.length, 1, `${kind} ${path}`);
+    }
+  }
+});
+
+test('"Just this once" from the Waiting list also logs one allowed row', async () => {
+  const { buttons, log, key } = await approveAfterTrust(postCard, () => ({}));
+  assert.equal(buttons[0].clicks, 0);
+  assert.deepEqual(rowsOf(log, key), ['pending']);
+  makeDocument();
+  fakeBridge();
+  const again = postCard();
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  loaded.store.local.allowOnce = [key];
+  vm.runInContext(`allowOnce = ${JSON.stringify([key])}`, loaded.ctx);
+  loaded.ctx.scan();
+  await settle();
+  assert.equal(again[0].clicks, 1);
+  assert.deepEqual(rowsOf(loaded.store.local.log, key), ['allowed']);
+});
+
+test('a card the user answers in muse still logs handled', async () => {
+  makeDocument();
+  fakeBridge();
+  postCard();
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  doc.body.children.length = 0;
+  loaded.ctx.scan();
+  await settle();
+  assert.deepEqual(Array.from(loaded.store.local.log, e => e.result), ['handled']);
+});
+
+test('a click refused on fresh data after the rule was saved still leaves the row handled, then waiting again', async () => {
+  for (const ruleFrom of Object.values(PATHS)) {
+    makeDocument();
+    let marks = 0;
+    let refuse = false;
+    fakeBridge(el => { if (refuse && ++marks === 2) el.setAttribute('data-maa-purchase', '1'); });
+    const buttons = postCard();
+    const loaded = loadContent();
+    loaded.ctx.scan();
+    await settle();
+    const [row] = loaded.store.local.log;
+    const [item] = Array.from(loaded.reports.filter(r => r.type === 'pending').at(-1).items);
+    const settings = vm.runInContext('settings', loaded.ctx);
+    Object.assign(settings, ruleFrom({ settings, item, row }));
+    refuse = true;
+    loaded.ctx.scan();
+    await settle();
+    assert.equal(buttons[0].clicks, 0);
+    assert.deepEqual(Array.from(loaded.store.local.log, e => e.result), ['handled']);
+  }
 });

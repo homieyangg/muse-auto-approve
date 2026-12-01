@@ -461,6 +461,9 @@
   "cancel": {
     "message": "Cancel"
   },
+  "trustActionNote": {
+    "message": "Same as choosing it in Waiting: actions with the same title or permission type are approved automatically."
+  },
   "unreadableNoticeOne": {
     "message": "1 approval card could not be read; matched by card text instead."
   },
