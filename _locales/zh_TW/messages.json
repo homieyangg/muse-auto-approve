@@ -469,5 +469,14 @@
   },
   "unreadableReport": {
     "message": "回報"
+  },
+  "newsTitle": {
+    "message": "$1 更新了什麼"
+  },
+  "newsAll": {
+    "message": "全部紀錄"
+  },
+  "newsItems_1_5": {
+    "message": "介面新增日本語\n日文的 muse 審批卡也會自動按\n設定頁可以切換成日本語"
   }
 }

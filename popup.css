@@ -1,3 +1,4 @@
+html { overflow-x: hidden; }
 body { width: 360px; min-height: 480px; }
 .view { display: none; padding: 14px 14px 0; }
 .view.on { display: block; }
@@ -17,6 +18,21 @@ body { width: 360px; min-height: 480px; }
 .alert-text small { display: block; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .notice { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; background: var(--warn-bg); color: var(--warn); border-radius: 12px; padding: 9px 12px; margin-bottom: 10px; font-size: 12px; line-height: 1.45; }
 .notice a { flex: none; font-weight: 600; white-space: nowrap; }
+
+.news { position: relative; background: var(--card); border-radius: 12px; padding: 10px 36px 8px 12px; margin-bottom: 10px; }
+.news-head { display: flex; align-items: center; gap: 10px; }
+.news-title { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.news-title::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+.news-all { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.news ul { margin: 4px 0 2px; padding: 0 0 0 16px; font-size: 13px; line-height: 1.45; }
+.news li { margin: 1px 0; }
+.news li::marker { color: var(--muted); }
+.news-x { position: absolute; right: 8px; top: 6px; border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; }
+/* With a pending request the card collapses to one line so the popup stays under Chrome's 600px limit */
+.news.mini { padding: 9px 36px 9px 12px; cursor: pointer; }
+.news.mini ul { display: none; }
+.news.mini .news-all { display: none; }
+.news.mini .news-head::after { content: "›"; color: var(--muted); margin-left: auto; }
 
 .group { background: var(--card); border-radius: 12px; margin-bottom: 10px; overflow: hidden; }
 .item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 12px; border: 0; background: none; text-align: left; }
