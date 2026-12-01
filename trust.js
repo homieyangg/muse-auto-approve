@@ -76,8 +76,8 @@ const AAT = (() => {
     return { patch, change };
   }
 
-  // Whether the row's permission type (its own or its Waiting-list input's) was ever seen on a purchase card. purchased is
-  // the local purchasePolicies list. Covers what per-row history can lose: rows of one approval written by several tabs,
+  // Whether the row's permission type (its own or its Waiting-list input's) was ever seen on a purchase card. purchased lists
+  // the types marked as seen on purchases. Covers what per-row history can lose: rows of one approval written by several tabs,
   // under other keys, or evicted from the log
   function boughtType(entry, purchased) {
     const list = purchased instanceof Set ? purchased : new Set(Array.isArray(purchased) ? purchased : []);
@@ -153,14 +153,15 @@ const AAT = (() => {
   }
 
   // Row controls for the popup and the options page. settings() is the page's current copy, which its onChanged listener
-  // keeps fresh; save is the page's saveSettings, the writer the Waiting list uses; purchased() is the page's current local
-  // purchasePolicies and storedPurchased() reads the stored list afresh. The undo record lives until the next trust click
+  // keeps fresh; save is the page's saveSettings, the writer the Waiting list uses; purchased() is the page's current copy
+  // of the purchase types and storedPurchased() reads them afresh. The undo record lives until the next trust click
   // or the page closes
   function controls({ t, settings, save, render, purchased = () => [], storedPurchased = async () => [] }) {
     let openKey = '';
     let last = null;
     let clickTimeBought = [];
-    const bought = () => [purchased(), clickTimeBought].flatMap(list => (Array.isArray(list) ? list : []));
+    let unverified = [];
+    const bought = () => [purchased(), clickTimeBought, unverified].flatMap(list => (Array.isArray(list) ? list : []));
     const button = (className, text, onClick) => {
       const b = document.createElement('button');
       b.className = className;
@@ -184,7 +185,9 @@ const AAT = (() => {
       try {
         clickTimeBought = await storedPurchased();
       } catch {
-        // Unreadable: the page's copy decides, as before
+        // Fail closed: an unreadable list saves nothing, and the row's types count as purchases until the page closes
+        unverified = [...unverified, entry.policy, rowInput(entry)?.policy].filter(Boolean);
+        return render();
       }
       const plan = trustPlan(settings(), entry, choice, bought());
       if (!plan) return render();

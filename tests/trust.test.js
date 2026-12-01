@@ -126,7 +126,10 @@ function pageEnv({ page = 'popup.js', sources = null, sync = {}, log = [], local
   const writes = [];
   const changed = [];
   const area = name => ({
-    get(defaults) { return Promise.resolve(structuredClone({ ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) })); },
+    get(defaults) {
+      if (defaults === null) return Promise.resolve(structuredClone(store[name]));
+      return Promise.resolve(structuredClone({ ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) }));
+    },
     set(values) {
       if (name === 'sync') writes.push(plain(values));
       Object.assign(store[name], structuredClone(values));
@@ -715,9 +718,10 @@ test('Skip in the popup applies the per-approval conflict check to the log it wr
   assert.equal(AAT.offers(settingsWith(), env.store.local.log).size, 0);
 });
 
-// Permission types ever seen on a purchase card (local purchasePolicies, written by content.js) never offer Trust
+// Permission types ever seen on a purchase card (one local key each, written by content.js) never offer Trust
+const marks = list => Object.fromEntries(list.map(p => [AAM.purchaseKey(p), 1]));
 
-test('a row whose permission type is in purchasePolicies offers nothing, for every kind, by the row\'s or its input\'s policy', () => {
+test('a row whose permission type is marked as a purchase offers nothing, for every kind, by the row\'s or its input\'s policy', () => {
   for (const kind of KINDS) {
     const { row } = card(kind, 'Chat A');
     const settings = settingsWith();
@@ -756,18 +760,18 @@ test('the popup and Settings show no Trust button for a purchase permission type
   for (const page of ['popup.js', 'options.js']) {
     for (const kind of KINDS) {
       const { row } = card(kind, 'Chat A');
-      const listed = pageEnv({ page, log: [row], local: { purchasePolicies: ['connector.example.other', row.policy] } });
+      const listed = pageEnv({ page, log: [row], local: marks(['connector.example.other', row.policy]) });
       await flush();
       assert.equal(buttonsIn(listed.rows(), 'Trust').length, 0, `${page} ${kind}`);
 
-      const env = pageEnv({ page, log: [row], local: { purchasePolicies: ['connector.example.other'] } });
+      const env = pageEnv({ page, log: [row], local: marks(['connector.example.other']) });
       await flush();
       await buttonsIn(env.rows(), 'Trust')[0].click();
       assert.equal(buttonsIn(env.rows(), 'Any chat').length, 1, `${page} ${kind}`);
       // A tab sees a purchase of this type while the scope buttons are open: the row's buttons go, and a click on a
       // scope button still held from before writes nothing
       const [any] = buttonsIn(env.rows(), 'Any chat');
-      await env.ctx.chrome.storage.local.set({ purchasePolicies: ['connector.example.other', row.policy] });
+      await env.ctx.chrome.storage.local.set(marks([row.policy]));
       await flush();
       assert.equal(buttonsIn(env.rows(), 'Trust').length, 0, `${page} ${kind}`);
       assert.equal(buttonsIn(env.rows(), 'Any chat').length, 0, `${page} ${kind}`);
@@ -785,13 +789,13 @@ test('a scope click checks the stored purchase list first, in the popup and Sett
     for (const kind of KINDS) {
       for (const pick of ['any', 'only']) {
         const { row } = card(kind, 'Chat A');
-        const env = pageEnv({ page, log: [row], local: { purchasePolicies: ['connector.example.other'] } });
+        const env = pageEnv({ page, log: [row], local: marks(['connector.example.other']) });
         await flush();
         await buttonsIn(env.rows(), 'Trust')[0].click();
         const [scope] = buttonsIn(env.rows(), pick === 'only' ? 'Only Chat A' : 'Any chat');
         assert.ok(scope, `${page} ${kind} ${pick}`);
         // Written by another tab; no onChanged reaches the page before the click
-        env.store.local.purchasePolicies = ['connector.example.other', row.policy];
+        env.store.local[AAM.purchaseKey(row.policy)] = 1;
         await scope.click();
         await flush();
         assert.equal(env.writes.length, 0, `${page} ${kind} ${pick}`);
@@ -806,7 +810,7 @@ test('a scope click on a type missing from the stored list saves as before, in t
   for (const page of ['popup.js', 'options.js']) {
     for (const pick of ['any', 'only']) {
       const { row } = card('action', 'Chat A');
-      const env = pageEnv({ page, log: [row], local: { purchasePolicies: ['connector.example.other'] } });
+      const env = pageEnv({ page, log: [row], local: marks(['connector.example.other']) });
       await flush();
       await activityClick(env, row, pick);
       assert.equal(env.writes.length, 1, `${page} ${pick}`);
@@ -821,7 +825,7 @@ test('Undo after a Trust click still works when the permission type turns up on 
   await flush();
   await activityClick(env, row, 'any');
   assert.equal(env.writes.length, 1);
-  await env.ctx.chrome.storage.local.set({ purchasePolicies: [row.policy] });
+  await env.ctx.chrome.storage.local.set(marks([row.policy]));
   await flush();
   const [undo] = buttonsIn(env.rows(), 'Undo');
   assert.ok(undo);
@@ -830,20 +834,52 @@ test('Undo after a Trust click still works when the permission type turns up on 
   assert.deepEqual(env.settings().actions, []);
 });
 
-test('addPurchasePolicies keeps each permission type once, in first-seen order, and drops the oldest only past the cap', () => {
-  const list = ['a', 'b'];
-  assert.equal(AAM.addPurchasePolicies(list, ['a', '', null, 3, 'b']), list);
-  assert.deepEqual(AAM.addPurchasePolicies(list, ['c', 'a', 'c', 'd']), ['a', 'b', 'c', 'd']);
-  assert.deepEqual(AAM.addPurchasePolicies(undefined, ['a']), ['a']);
-  assert.deepEqual(AAM.LOCAL_DEFAULTS.purchasePolicies, []);
-  const cap = AAM.PURCHASE_POLICY_LIMIT;
-  assert.ok(cap >= 500);
-  const full = Array.from({ length: cap - 1 }, (_, i) => `p${i}`);
-  const atCap = AAM.addPurchasePolicies(full, ['last']);
-  assert.equal(atCap.length, cap);
-  assert.equal(atCap[0], 'p0');
-  const past = AAM.addPurchasePolicies(atCap, ['x', 'y']);
-  assert.equal(past.length, cap);
-  assert.deepEqual(past.slice(0, 2), ['p2', 'p3']);
-  assert.deepEqual(past.slice(-3), ['last', 'x', 'y']);
+test('purchase type keys round-trip any policy string, skip foreign or unmarked keys, and replace the old array key', () => {
+  const odd = ['connector.example.checkout', 'a:b/c?d=e&f', '100%', '購入.policy', ' spaced '];
+  const stored = { ...marks(odd), log: [], purchasePolicy: 1, 'purchasePolicy:%E0%A4%A': 1, [AAM.purchaseKey('unset')]: 0 };
+  assert.deepEqual(AAM.purchasePoliciesIn(stored).sort(), [...odd].sort());
+  for (const p of odd) assert.match(AAM.purchaseKey(p), /^purchasePolicy:[A-Za-z0-9\-_.!~*'()%]+$/);
+  assert.deepEqual(AAM.purchasePoliciesIn(null), []);
+  assert.equal('purchasePolicies' in AAM.LOCAL_DEFAULTS, false);
+  assert.equal(AAM.addPurchasePolicies, undefined);
+  assert.equal(AAM.PURCHASE_POLICY_LIMIT, undefined);
+});
+
+// Codex round 2 on 5a391f7: the fresh read before saving fails. Nothing is saved, nothing falls back to the page's copy,
+// and the row redraws without its button
+test('a scope click whose fresh read of the purchase types fails saves nothing, in the popup and Settings', async () => {
+  for (const page of ['popup.js', 'options.js']) {
+    for (const kind of KINDS) {
+      for (const pick of ['any', 'only']) {
+        const { row } = card(kind, 'Chat A');
+        assert.ok(row.policy, `${kind} has a policy`);
+        const env = pageEnv({ page, log: [row], local: marks(['connector.example.other']) });
+        await flush();
+        await buttonsIn(env.rows(), 'Trust')[0].click();
+        const [scope] = buttonsIn(env.rows(), pick === 'only' ? 'Only Chat A' : 'Any chat');
+        assert.ok(scope, `${page} ${kind} ${pick}`);
+        const { get } = env.ctx.chrome.storage.local;
+        env.ctx.chrome.storage.local.get = defaults => (defaults === null ? Promise.reject(new Error('read failed')) : get(defaults));
+        await scope.click();
+        await flush();
+        assert.equal(env.writes.length, 0, `${page} ${kind} ${pick}`);
+        assert.deepEqual(env.settings().sites, AAM.SETTINGS_DEFAULTS.sites, `${page} ${kind} ${pick}`);
+        assert.deepEqual(env.settings().actions, AAM.SETTINGS_DEFAULTS.actions, `${page} ${kind} ${pick}`);
+        assert.equal(buttonsIn(env.rows(), 'Trust').length, 0, `${page} ${kind} ${pick}`);
+        assert.equal(buttonsIn(env.rows(), 'Undo').length, 0, `${page} ${kind} ${pick}`);
+      }
+    }
+  }
+});
+
+test('clearing the log keeps the purchase type keys, in the popup and Settings', async () => {
+  for (const page of ['popup.js', 'options.js']) {
+    const { row } = card('action', 'Chat A');
+    const env = pageEnv({ page, log: [row], local: marks([POST]) });
+    await flush();
+    await env.$('#clear-log').click();
+    await flush();
+    assert.deepEqual(env.store.local.log, [], page);
+    assert.deepEqual(AAM.purchasePoliciesIn(env.store.local), [POST], page);
+  }
 });

@@ -266,19 +266,18 @@ function cardOf(node, buttons) {
   return notePurchase({ ...AAM.parseCard(labelOf(buttons.body), buttons.heading, attr(POLICY_ATTR), attr(SITE_ATTR)), purchase, approvalId: attr(ID_ATTR), approvalPolicy: attr(POLICY_ATTR), approvalHost: attr(HOST_ATTR) });
 }
 
-// Every read of a card passes here (cardOf and panel previews). A read that sees a purchase adds the card's permission
-// type to purchasePolicies, with those of the log rows of its approval id (read under another key earlier, say); Trust on
-// activity rows is never offered for those types. Click decisions don't read the list. Returns the card.
-// Each read checks the stored list itself, with no memory of earlier reads: another tab writing its own entry at the same
-// moment can overwrite this one, and the next read of the card then adds it back
+// Every read of a card passes here (cardOf and panel previews). A read that sees a purchase marks the card's permission
+// type in local storage, with those of the log rows of its approval id (read under another key earlier, say); Trust on
+// activity rows is never offered for those types. Click decisions don't read the marks. Returns the card.
+// Each type is its own key and a write sets only keys still missing, so tabs writing at once never undo each other
 function notePurchase(card) {
   if (card.purchase !== true && !AAM.isPurchase(card)) return card;
   const id = card.approvalId || '';
-  const policies = [card.policy, card.approvalPolicy].filter(Boolean);
-  updateLocal({ purchasePolicies: [], log: [] }, data => {
-    const ofApproval = id ? data.log.filter(e => e.approvalId === id).flatMap(e => [e.policy, e.waitingInput?.policy]) : [];
-    const next = AAM.addPurchasePolicies(data.purchasePolicies, [...policies, ...ofApproval]);
-    return next === data.purchasePolicies ? {} : { purchasePolicies: next };
+  const policies = [card.policy, card.approvalPolicy];
+  updateLocal(null, data => {
+    const ofApproval = id ? (data.log || []).filter(e => e.approvalId === id).flatMap(e => [e.policy, e.waitingInput?.policy]) : [];
+    const keys = [...policies, ...ofApproval].filter(p => typeof p === 'string' && p).map(AAM.purchaseKey);
+    return Object.fromEntries(keys.filter(k => !data[k]).map(k => [k, 1]));
   });
   return card;
 }

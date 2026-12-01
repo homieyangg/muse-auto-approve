@@ -101,7 +101,7 @@ function makeContentEnv({ lang = 'en', sync = {}, startNow = 100000 } = {}) {
   const store = { sync: { ...AAM.SETTINGS_DEFAULTS, ...sync }, local: { ...AAM.LOCAL_DEFAULTS } };
   const area = name => ({
     get(defaults, cb) {
-      const out = { ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) };
+      const out = defaults === null ? { ...store[name] } : { ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) };
       if (cb) cb(out);
       return Promise.resolve(out);
     },
@@ -275,6 +275,7 @@ function makePopupEnv({ local = {}, uiLang = 'en-US', now = 1_000_000 } = {}) {
   };
   const area = name => ({
     get(defaults) {
+      if (defaults === null) return Promise.resolve({ ...store[name] });
       return Promise.resolve({ ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) });
     },
     set(values) { Object.assign(store[name], values); return Promise.resolve(); },

@@ -26,11 +26,11 @@ let logFilter = '';
 async function loadState() {
   const [s, l, session] = await Promise.all([
     chrome.storage.sync.get(AAM.SETTINGS_DEFAULTS),
-    chrome.storage.local.get(AAM.LOCAL_DEFAULTS),
+    chrome.storage.local.get(null),
     chrome.storage.session.get({ pendingByTab: {} }),
   ]);
   settings = s;
-  local = l;
+  local = { ...AAM.LOCAL_DEFAULTS, ...l };
   pendingByTab = session.pendingByTab;
 }
 
@@ -397,7 +397,7 @@ function renderActions(force) {
   $('#action-detail').replaceChildren(...(action ? actionDetail(action) : []));
 }
 
-const trustControls = AAT.controls({ t, settings: () => settings, save: saveSettings, render: () => renderLog(), purchased: () => local.purchasePolicies, storedPurchased: () => chrome.storage.local.get({ purchasePolicies: [] }).then(d => d.purchasePolicies) });
+const trustControls = AAT.controls({ t, settings: () => settings, save: saveSettings, render: () => renderLog(), purchased: () => AAM.purchasePoliciesIn(local), storedPurchased: () => chrome.storage.local.get(null).then(AAM.purchasePoliciesIn) });
 
 function trustCell({ state, undo, open }, entry) {
   if (state === 'offer') return trustControls.trustButton(entry, open);

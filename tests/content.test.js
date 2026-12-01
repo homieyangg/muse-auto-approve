@@ -114,7 +114,7 @@ function loadContent(sync = {}, sources = null) {
   const store = { sync: { ...AAM.SETTINGS_DEFAULTS, ...sync }, local: { allowOnce: [] } };
   const area = name => ({
     get(defaults, cb) {
-      const out = { ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) };
+      const out = defaults === null ? { ...store[name] } : { ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) };
       if (cb) cb(out);
       return Promise.resolve(out);
     },
@@ -1243,14 +1243,14 @@ test('markConflicts: rows of one approval id that disagree are all marked; agree
   assert.deepEqual(named.map(e => !!e.inputChanged), [true, true, false]);
 });
 
-// Item 330 round C-3: every read that sees a purchase adds the card's permission type to local purchasePolicies, and Trust
+// Item 330 round C-3: every read that sees a purchase marks the card's permission type in local storage, and Trust
 // is never offered for those types, whatever the log rows of the approval lost along the way (Codex round 2 on 116824b)
 
-const boughtTypes = loaded => Array.from(loaded.store.local.purchasePolicies || []);
-// The rows the popup and Settings would offer Trust on, with the current purchasePolicies
+const boughtTypes = loaded => Array.from(AAM.purchasePoliciesIn(loaded.store.local));
+// The rows the popup and Settings would offer Trust on, with the current purchase types
 const offeredNow = (loaded, settings = AAM.SETTINGS_DEFAULTS) => {
-  const { log, purchasePolicies = [] } = loaded.store.local;
-  return Array.from(log.filter(e => AAT.offers(settings, log, purchasePolicies).has(e)));
+  const { log } = loaded.store.local;
+  return Array.from(log.filter(e => AAT.offers(settings, log, AAM.purchasePoliciesIn(loaded.store.local)).has(e)));
 };
 const scanned = async loaded => { loaded.ctx.scan(); await settle(); };
 const removeCard = el => doc.body.children.splice(doc.body.children.indexOf(el), 1);
@@ -1442,9 +1442,9 @@ test('every read path writes the purchase type: chat and panel scans, a refresh,
   }
 });
 
-// Codex scoped review on 1ad6eb7: two tabs add P and Q to an empty list at once and the later write keeps only Q. The
-// next read of P in the first tab checks the stored list again and adds P back
-test('two tabs writing purchase types at once: the next read of the lost type adds it back', async () => {
+// Codex round 2 on 5a391f7: two tabs read the stored types before either writes, then one writes P and the other Q.
+// Each type is its own key, so both are kept at once, with no later read of either card
+test('two tabs writing purchase types at once keep both, with no further reads', async () => {
   withHooks();
   actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH }).card.setAttribute('data-maa-purchase', '1');
   const a = loadContent();
@@ -1452,23 +1452,39 @@ test('two tabs writing purchase types at once: the next read of the lost type ad
   actionCardEl('Share document? This task is from Chat B.', { policy: SHARE, id: 'appr-q' }).card.setAttribute('data-maa-purchase', '1');
   const b = loadContent();
   b.store.local = a.store.local;
-  // Both tabs read the list before either writes: hold every read of purchasePolicies until both scans are queued
+  // Hold every whole-storage read (notePurchase's) until both tabs have issued theirs
   let open;
   const gate = new Promise(resolve => { open = resolve; });
+  let held = 0;
   for (const tab of [a, b]) {
     const { get } = tab.ctx.chrome.storage.local;
-    tab.ctx.chrome.storage.local.get = (defaults, cb) => ('purchasePolicies' in defaults ? gate.then(() => get(defaults, cb)) : get(defaults, cb));
+    tab.ctx.chrome.storage.local.get = (defaults, cb) => (defaults === null ? (held++, gate.then(() => get(defaults, cb))) : get(defaults, cb));
   }
   a.ctx.scan();
   b.ctx.scan();
   await settle();
+  assert.ok(held >= 2);
+  assert.deepEqual(boughtTypes(a), []);
   open();
   await settle();
-  assert.deepEqual(boughtTypes(a), [SHARE]);
-  await scanned(a);
-  assert.deepEqual(boughtTypes(a), [SHARE, PUBLISH]);
-  await scanned(b);
-  assert.deepEqual(boughtTypes(b), [SHARE, PUBLISH]);
+  assert.deepEqual(boughtTypes(a).sort(), [PUBLISH, SHARE].sort());
+  assert.equal('purchasePolicies' in a.store.local, false);
+});
+
+test('a purchase write sets only the missing type keys and never touches other local keys', async () => {
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH }).card.setAttribute('data-maa-purchase', '1');
+  const loaded = loadContent();
+  loaded.store.local[AAM.purchaseKey(SHARE)] = 1;
+  const sets = [];
+  const { set } = loaded.ctx.chrome.storage.local;
+  loaded.ctx.chrome.storage.local.set = values => { sets.push(Object.keys(values)); return set(values); };
+  await scanned(loaded);
+  const purchaseSets = sets.filter(keys => keys.some(k => k.startsWith('purchasePolicy:')));
+  assert.deepEqual(purchaseSets, [[AAM.purchaseKey(PUBLISH)]]);
+  // Already stored: later reads write nothing more
+  await scanned(loaded);
+  assert.equal(sets.filter(keys => keys.some(k => k.startsWith('purchasePolicy:'))).length, 1);
 });
 
 test('a purchase read with no permission type adds nothing; a read with no purchase adds nothing; entries are never removed', async () => {
@@ -1481,7 +1497,7 @@ test('a purchase read with no permission type adds nothing; a read with no purch
   withHooks();
   const { card } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
   const loaded = loadContent();
-  loaded.store.local.purchasePolicies = ['connector.example.earlier'];
+  loaded.store.local[AAM.purchaseKey('connector.example.earlier')] = 1;
   await scanned(loaded);
   assert.deepEqual(boughtTypes(loaded), ['connector.example.earlier']);
   card.setAttribute('data-maa-purchase', '1');
@@ -1493,15 +1509,16 @@ test('a purchase read with no permission type adds nothing; a read with no purch
   assert.deepEqual(boughtTypes(loaded), ['connector.example.earlier', PUBLISH]);
 });
 
-test('click decisions never read purchasePolicies: a trusted card of a listed type is still clicked', async () => {
+test('click decisions never read the purchase types: a trusted card of a listed type is still clicked', async () => {
   withHooks();
   const { buttons } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
   const loaded = loadContent({ actions: [{ id: 'r', on: true, chats: [], title: 'Publish draft', policy: PUBLISH }] });
-  loaded.store.local.purchasePolicies = [PUBLISH];
+  loaded.store.local[AAM.purchaseKey(PUBLISH)] = 1;
   await scanned(loaded);
   assert.equal(buttons[0].clicks, 1);
-  // Only notePurchase (and its comment) names the list
+  // Only notePurchase (and its comment) names the purchase keys
   const outside = CONTENT.replace(/\/\/ Every read of a card passes here[\s\S]*?\nfunction notePurchase[\s\S]*?\n}\n/, '');
   assert.notEqual(outside, CONTENT);
-  assert.doesNotMatch(outside, /purchasePolicies/);
+  assert.match(CONTENT, /purchaseKey/);
+  assert.doesNotMatch(outside, /purchaseKey|purchasePoliciesIn|purchasePolicy/);
 });

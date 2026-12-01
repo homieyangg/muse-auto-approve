@@ -3,10 +3,11 @@
 // popup、設定頁、背景和 content script 共用的設定結構與判斷規則
 const AAM = (() => {
   const SETTINGS_DEFAULTS = { enabled: true, mode: 'trusted', preferAlways: true, openBackground: true, includeActions: false, lang: 'auto', sites: [], chats: [], actions: [] };
-  const LOCAL_DEFAULTS = { log: [], allowOnce: [], dismissed: [], approvals: 0, installedAt: 0, ratingDismissed: false, museChats: [], unreadable: { count: 0, lastSeen: 0, lang: '' }, lastVersion: '', newsVersion: '', purchasePolicies: [] };
+  const LOCAL_DEFAULTS = { log: [], allowOnce: [], dismissed: [], approvals: 0, installedAt: 0, ratingDismissed: false, museChats: [], unreadable: { count: 0, lastSeen: 0, lang: '' }, lastVersion: '', newsVersion: '' };
   const LOG_LIMIT = 200;
-  // Far more permission types than muse has; only past it do the oldest leave purchasePolicies
-  const PURCHASE_POLICY_LIMIT = 500;
+  // Each permission type seen on a purchase card is its own local key, so writes from several tabs never overwrite
+  // each other
+  const PURCHASE_KEY_PREFIX = 'purchasePolicy:';
   const STORE_URL = 'https://chromewebstore.google.com/detail/hbcimibdadjhancbpjibbhnhlcflmoii';
   const REPO_URL = 'https://github.com/homieyangg/muse-auto-approve';
 
@@ -187,18 +188,21 @@ const AAM = (() => {
     return !card.host && PURCHASE_RE.test(card.title || card.action || '');
   }
 
-  // The stored list of permission types ever seen on a purchase card, with policies added in first-seen order. Entries are
-  // never removed, except the oldest once the list passes PURCHASE_POLICY_LIMIT. Returns the same array when nothing is new
-  function addPurchasePolicies(list, policies) {
-    const out = Array.isArray(list) ? [...list] : [];
-    let added = false;
-    for (const p of policies) {
-      if (typeof p !== 'string' || !p || out.includes(p)) continue;
-      out.push(p);
-      added = true;
+  // The local storage key that marks policy as seen on a purchase card
+  function purchaseKey(policy) {
+    return PURCHASE_KEY_PREFIX + encodeURIComponent(policy);
+  }
+
+  // The permission types marked in a chrome.storage.local snapshot (get(null)); keys that don't decode are skipped
+  function purchasePoliciesIn(stored) {
+    const out = [];
+    for (const [key, value] of Object.entries(stored || {})) {
+      if (!key.startsWith(PURCHASE_KEY_PREFIX) || !value) continue;
+      try {
+        out.push(decodeURIComponent(key.slice(PURCHASE_KEY_PREFIX.length)));
+      } catch {}
     }
-    if (!added) return list;
-    return out.length > PURCHASE_POLICY_LIMIT ? out.slice(-PURCHASE_POLICY_LIMIT) : out;
+    return out;
   }
 
   function newId() {
@@ -361,7 +365,7 @@ const AAM = (() => {
     return cur[0] !== prev[0] || cur[1] !== prev[1];
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, PURCHASE_POLICY_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, addPurchasePolicies, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;
