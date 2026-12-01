@@ -485,13 +485,16 @@
   "unreadableReport": {
     "message": "回報"
   },
+  "close": {
+    "message": "關閉"
+  },
   "newsTitle": {
     "message": "$1 更新了什麼"
   },
   "newsAll": {
     "message": "全部紀錄"
   },
-  "newsItems_1_5": {
-    "message": "介面新增日本語\n日文的 muse 審批卡也會自動按\n設定頁可以切換成日本語"
+  "newsItems_1_6": {
+    "message": "「最近紀錄」可直接按「信任」\n按「信任」後可立即「復原」\n修正自動允許後多出「你自己處理了」"
   }
 }

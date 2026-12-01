@@ -485,13 +485,16 @@
   "unreadableReport": {
     "message": "Report"
   },
+  "close": {
+    "message": "Close"
+  },
   "newsTitle": {
     "message": "What's new in $1"
   },
   "newsAll": {
     "message": "All notes"
   },
-  "newsItems_1_5": {
-    "message": "Japanese interface\nClicks approval cards in Japanese muse too\nSwitch to Japanese in Settings"
+  "newsItems_1_6": {
+    "message": "Trust cards right from Recent activity\nUndo right after trusting\nFixed extra \"Answered in muse\" log rows"
   }
 }

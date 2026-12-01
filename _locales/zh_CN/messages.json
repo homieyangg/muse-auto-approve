@@ -485,13 +485,16 @@
   "unreadableReport": {
     "message": "反馈"
   },
+  "close": {
+    "message": "关闭"
+  },
   "newsTitle": {
     "message": "$1 更新了什么"
   },
   "newsAll": {
     "message": "全部记录"
   },
-  "newsItems_1_5": {
-    "message": "界面新增日语\n日文版 muse 审批卡也会自动点击\n可在设置页切换为日语"
+  "newsItems_1_6": {
+    "message": "「最近记录」可直接点「信任」\n点「信任」后可立即「撤销」\n修复自动允许后多出「你已自行处理」"
   }
 }
