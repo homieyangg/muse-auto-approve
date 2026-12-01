@@ -32,8 +32,12 @@ const SITE = 'connector.example.site.open';
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
 const plain = value => JSON.parse(JSON.stringify(value));
 
+// The Waiting-list input content.js freezes on a card's waiting row (ruleInput in content.js)
+const inputOf = c => ({ key: AAM.cardKey(c), host: c.host || '', chat: c.chat || '', action: c.action || '', policy: c.policy || '', site: c.site || '' });
+
 // A card as content.js reads it, and the two records it leaves: the Waiting-list item (pendingItem) and the log row
-// (recordWaitingChanges). muse's policy is kept on the row for website cards too, where parseCard drops it
+// (recordWaitingChanges) with its frozen input. muse's policy is kept on the row for website cards too, where parseCard
+// drops it
 function card(kind, chat, extra = {}) {
   const from = chat ? ` This task is from ${chat}.` : '';
   const [text, policy, site] = {
@@ -44,7 +48,7 @@ function card(kind, chat, extra = {}) {
   const c = { ...AAM.parseCard(text, '', policy, site), approvalId: `appr-test-${kind}`, approvalPolicy: policy, approvalHost: '', purchase: false, mixed: false };
   const key = AAM.cardKey(c);
   const item = { key, host: c.host, chat: c.chat, title: c.title, action: c.action, policy: c.policy, site: c.site, approvalId: c.approvalId, approvalPolicy: policy, approvalHost: '', purchase: false, mixed: false, ts: 1000 };
-  const row = { ts: 1000, key, host: c.host, chat: c.chat, title: c.title, action: c.action, approvalId: c.approvalId, policy, approvalHost: '', purchase: false, mixed: false, site: c.site, result: 'handled', ...extra };
+  const row = { ts: 1000, key, host: c.host, chat: c.chat, title: c.title, action: c.action, approvalId: c.approvalId, policy, approvalHost: '', purchase: false, mixed: false, site: c.site, result: 'handled', waitingInput: inputOf(item), ...extra };
   return { item, row };
 }
 
@@ -320,7 +324,65 @@ test('only the newest row of a card offers Trust', () => {
 
 test('rows without what the Waiting list needs offer nothing', () => {
   const { row } = card('action', 'Chat A');
-  assert.deepEqual(offered({}, [{ ...row, action: '', title: '' }]), [false]);
+  assert.deepEqual(offered({}, [{ ...row, waitingInput: { ...row.waitingInput, action: '' } }]), [false]);
+});
+
+test('rows with no frozen Waiting-list input, a changed one, or another card\'s offer nothing', () => {
+  for (const kind of KINDS) {
+    const { row } = card(kind, 'Chat A');
+    const { waitingInput, ...never } = row;
+    assert.deepEqual(offered({}, [never]), [false], `${kind} never waiting`);
+    assert.deepEqual(offered({}, [{ ...row, waitingInput: null }]), [false], kind);
+    assert.deepEqual(offered({}, [{ ...row, inputChanged: true }]), [false], `${kind} changed`);
+    assert.deepEqual(offered({}, [{ ...row, waitingInput: { ...waitingInput, chat: 'Chat B' } }]), [false], `${kind} other key`);
+    assert.deepEqual(offered({}, [{ ...row, waitingInput: { ...waitingInput, key: 'x|Chat A' } }]), [false], `${kind} bad key`);
+  }
+});
+
+test('the rule comes from the frozen input, not from what the row logged later', () => {
+  // The row's logged title and policy (merged evidence, the read at the click) differ from what Waiting showed
+  const { item, row } = card('action', 'Chat A');
+  const later = { ...row, title: 'Share document', action: 'Share document', policy: 'connector.example.publish' };
+  for (const pick of ['any', 'only']) {
+    const plan = AAT.trustPlan(settingsWith(), later, pick);
+    const expected = AAM.ruleChange(settingsWith(), item, pick === 'only' ? 'actionChat' : 'action');
+    assert.deepEqual(normalize(plan.patch, {}), normalize(expected, {}), pick);
+    assert.equal(plan.change.after.title, 'Post to Example');
+    assert.equal(plan.change.after.policy, POST);
+  }
+  // A website row's logged policy never reaches the rule; the input has none
+  const site = card('website', 'Chat A').row;
+  const plan = AAT.trustPlan(settingsWith(), { ...site, policy: 'connector.example.publish' }, 'any');
+  assert.deepEqual(Object.keys(plan.patch), ['sites']);
+});
+
+test('an upload row without a site offers nothing and saves no site-less rule', () => {
+  const c = AAM.parseCard('Upload a file? This task is from Chat A.', '', UPLOAD, '');
+  assert.deepEqual([c.host, c.site, c.policy], ['', '', UPLOAD]);
+  const key = AAM.cardKey(c);
+  const row = { ts: 1, key, host: '', chat: 'Chat A', title: c.title, action: c.action, policy: UPLOAD, site: '', purchase: false, mixed: false, result: 'handled', waitingInput: inputOf(c) };
+  assert.deepEqual(offered({}, [row]), [false]);
+  assert.equal(AAT.trustPlan(settingsWith(), row, 'any'), null);
+  assert.equal(AAT.trustPlan(settingsWith(), row, 'only'), null);
+  // With its site it offers Trust, and the rule keeps the site
+  const withSite = card('upload', 'Chat A').row;
+  assert.equal(AAT.trustPlan(settingsWith(), withSite, 'any').change.after.site, 'files.b.example');
+});
+
+test('a list with duplicate rule ids (an imported file) gets no button on rows that would change it', () => {
+  const [website, action] = ['website', 'action'].map(kind => card(kind, 'Chat A').row);
+  const dupSites = { sites: [rule('d', { host: 'x.example' }), rule('d', { host: 'shop.a.example', on: false })] };
+  assert.deepEqual(offered(dupSites, [website, action]), [false, true]);
+  assert.equal(AAT.trustPlan(settingsWith(dupSites), website, 'any'), null);
+  const dupActions = { actions: [rule('d', { title: 'Other' }), rule('d', { title: 'Post to Example', policy: POST, on: false })] };
+  assert.deepEqual(offered(dupActions, [website, action]), [true, false]);
+});
+
+test('the popup shows no Trust button on a row whose list has duplicate ids', async () => {
+  const { row } = card('website', 'Chat A');
+  const env = pageEnv({ sync: { sites: [rule('d', { host: 'x.example' }), rule('d', { host: 'y.example' })] }, log: [row] });
+  await flush();
+  assert.equal(buttonsIn(env.rows(), 'Trust').length, 0);
 });
 
 test('a row from an unknown chat offers Any chat only; known chats get both', () => {

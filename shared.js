@@ -290,7 +290,7 @@ const AAM = (() => {
     return cur[0] !== prev[0] || cur[1] !== prev[1];
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, isTrusted, isPurchase, addSiteRule, addActionRule, ruleChange, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, isTrusted, isPurchase, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;

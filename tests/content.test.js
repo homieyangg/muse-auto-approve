@@ -642,6 +642,7 @@ test('an approved row merges the rows another tab wrote for the same approval id
 // One approval now ends as one 'allowed' row, whether the rule came from the Waiting list or from Trust on an activity row
 const AAT = require('../trust.js');
 const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
+const plain = value => JSON.parse(JSON.stringify(value));
 const rowsOf = (log, key) => Array.from(log.filter(e => e.key === key), e => e.result);
 
 async function approveAfterTrust(makeCard, ruleFrom) {
@@ -740,4 +741,186 @@ test('a click refused on fresh data after the rule was saved still leaves the ro
     assert.equal(buttons[0].clicks, 0);
     assert.deepEqual(Array.from(loaded.store.local.log, e => e.result), ['handled']);
   }
+});
+
+// The Waiting-list input frozen on a card's waiting row, carried to the row that replaces it
+
+// A chat card for an action approval; text and attributes can change between scans as a redraw would
+function actionCardEl(text, { id = 'appr-test-95', policy = '' } = {}) {
+  const attrs = { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': 'chat', 'data-maa-approval-id': id, 'data-maa-state': 'clean', ...(policy && { 'data-maa-policy': policy }) };
+  const p = new El('p', {}, [], text);
+  const buttons = [
+    new El('button', { ...optAttrs('allow_once', 'allow_once'), 'data-hatch-approval-primary-action': 'true' }, [], 'Publish'),
+    new El('button', optAttrs('deny', 'deny_for_this_task'), [], 'Deny'),
+  ];
+  const card = new El('div', attrs, [p, new El('div', {}, buttons)]);
+  doc.body.append(card);
+  return { card, p, buttons };
+}
+
+function withHooks() {
+  makeDocument();
+  const hooks = { onMark: () => {} };
+  fakeBridge(el => hooks.onMark(el));
+  return hooks;
+}
+
+const lastPending = loaded => Array.from(loaded.reports.filter(r => r.type === 'pending').at(-1).items)[0];
+const offeredRow = (log, row) => AAT.offers(AAM.SETTINGS_DEFAULTS, log).has(row);
+const PUBLISH = 'connector.example.publish';
+
+test('a waiting row freezes the Waiting-list input, the allowed row carries it, and Trust saves the Waiting rule', async () => {
+  withHooks();
+  const { buttons } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  const item = lastPending(loaded);
+  const [pending] = loaded.store.local.log;
+  assert.deepEqual(plain(pending.waitingInput), { key: item.key, host: '', chat: 'Chat A', action: 'Publish draft', policy: PUBLISH, site: '' });
+  vm.runInContext(`allowOnce = ${JSON.stringify([item.key])}`, loaded.ctx);
+  loaded.ctx.scan();
+  await settle();
+  assert.equal(buttons[0].clicks, 1);
+  const log = loaded.store.local.log;
+  assert.deepEqual(Array.from(log, e => e.result), ['allowed']);
+  assert.deepEqual(plain(log[0].waitingInput), plain(pending.waitingInput));
+  assert.equal(log[0].inputChanged, undefined);
+  assert.equal(offeredRow(log, log[0]), true);
+  for (const [pick, scope] of [['any', 'action'], ['only', 'actionChat']]) {
+    const activity = AAT.trustPlan(AAM.SETTINGS_DEFAULTS, log[0], pick).patch;
+    const waiting = AAM.ruleChange(AAM.SETTINGS_DEFAULTS, item, scope);
+    assert.deepEqual(plain(activity).actions.map(({ id, ...r }) => r), plain(waiting).actions.map(({ id, ...r }) => r), pick);
+  }
+});
+
+test('a policy a pre-click read adds to the row is not trusted: the input keeps what Waiting showed and the row offers nothing', async () => {
+  const hooks = withHooks();
+  const { buttons } = actionCardEl('Publish draft? This task is from Chat A.');
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  const item = lastPending(loaded);
+  assert.equal(item.policy, '');
+  const settings = vm.runInContext('settings', loaded.ctx);
+  Object.assign(settings, AAM.ruleChange(settings, item, 'action'));
+  let marks = 0;
+  hooks.onMark = el => { if (++marks >= 2) el.setAttribute('data-maa-policy', PUBLISH); };
+  loaded.ctx.scan();
+  await settle();
+  assert.equal(buttons[0].clicks, 0);
+  const log = loaded.store.local.log;
+  assert.deepEqual(Array.from(log, e => [e.result, e.policy, e.mixed]), [['handled', PUBLISH, false]]);
+  assert.equal(log[0].waitingInput.policy, '');
+  assert.equal(log[0].inputChanged, true);
+  assert.equal(offeredRow(log, log[0]), false);
+});
+
+test('a card redrawn with another title under the same key offers nothing, while waiting or at the click', async () => {
+  for (const when of ['waiting', 'click']) {
+    const hooks = withHooks();
+    const { p, buttons } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+    const loaded = loadContent();
+    loaded.ctx.scan();
+    await settle();
+    const item = lastPending(loaded);
+    if (when === 'waiting') {
+      p.text = 'Share document? This task is from Chat A.';
+      loaded.ctx.scan();
+      await settle();
+      assert.deepEqual(Array.from(loaded.store.local.log, e => [e.result, e.inputChanged]), [['pending', true]], when);
+    } else {
+      let marks = 0;
+      hooks.onMark = () => { if (++marks >= 2) p.text = 'Share document? This task is from Chat A.'; };
+    }
+    vm.runInContext(`allowOnce = ${JSON.stringify([item.key])}`, loaded.ctx);
+    loaded.ctx.scan();
+    await settle();
+    assert.equal(buttons[0].clicks, 1, when);
+    const log = loaded.store.local.log;
+    assert.deepEqual(Array.from(log, e => e.result), ['allowed'], when);
+    if (when === 'waiting') assert.equal(log[0].action, 'Share document');
+    assert.equal(log[0].waitingInput.action, 'Publish draft', when);
+    assert.equal(log[0].inputChanged, true, when);
+    assert.equal(offeredRow(log, log[0]), false, when);
+  }
+});
+
+test('a card approved without ever waiting logs no input and offers nothing', async () => {
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const loaded = loadContent({ actions: [{ id: 'a1', title: 'Publish draft', chats: [], on: true }] });
+  loaded.ctx.scan();
+  await settle();
+  const log = loaded.store.local.log;
+  assert.deepEqual(Array.from(log, e => e.result), ['allowed']);
+  assert.equal(log[0].waitingInput, undefined);
+  assert.equal(AAT.offers({ ...AAM.SETTINGS_DEFAULTS }, log).size, 0);
+});
+
+// A right-panel section: an expanded panel card that stays untrusted, and a collapsed preview row for the card under test
+function panelWithPreview() {
+  const section = new El('section');
+  doc.body.append(section);
+  const other = new El('div', { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': 'panel', 'data-maa-approval-id': 'appr-test-96', 'data-maa-state': 'clean', 'data-maa-policy': 'connector.example.other' }, [
+    new El('p', {}, [], 'Send a message? This task is from Chat A.'),
+    new El('div', {}, [
+      new El('button', { ...optAttrs('allow_once', 'allow_once'), 'data-hatch-approval-primary-action': 'true' }, [], 'Send'),
+      new El('button', optAttrs('deny', 'deny_for_this_task'), [], 'Deny'),
+    ]),
+  ]);
+  section.append(other);
+  const previewAttrs = { 'aria-expanded': 'false', 'data-maa-approval-id': 'appr-test-97', 'data-maa-policy': 'connector.example.post.create' };
+  const preview = section.append(new El('button', previewAttrs, [], 'Post to Example? This task is from Chat A.'));
+  // muse expands the preview into a full panel card in its place
+  const expand = () => {
+    section.children.splice(section.children.indexOf(preview), 1);
+    const attrs = { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': 'panel', 'data-maa-approval-id': 'appr-test-97', 'data-maa-state': 'clean', 'data-maa-policy': 'connector.example.post.create' };
+    const buttons = [
+      new El('button', { ...optAttrs('allow_once', 'allow_once'), 'data-hatch-approval-primary-action': 'true' }, [], 'Post'),
+      new El('button', optAttrs('deny', 'deny_for_this_task'), [], 'Deny'),
+    ];
+    section.append(new El('div', attrs, [new El('p', {}, [], 'Post to Example? This task is from Chat A.'), new El('div', {}, buttons)]));
+    return buttons;
+  };
+  const dismiss = () => section.children.splice(section.children.indexOf(preview), 1);
+  return { preview, expand, dismiss };
+}
+
+async function previewWaiting(ruleFrom) {
+  withHooks();
+  const panel = panelWithPreview();
+  const loaded = loadContent();
+  loaded.ctx.scan();
+  await settle();
+  const key = 'connector.example.post.create|Chat A';
+  const item = Array.from(loaded.reports.filter(r => r.type === 'pending').at(-1).items).find(i => i.key === key);
+  const row = loaded.store.local.log.find(e => e.key === key);
+  assert.equal(row.result, 'pending');
+  const settings = vm.runInContext('settings', loaded.ctx);
+  Object.assign(settings, ruleFrom({ settings, item, row }));
+  loaded.ctx.scan();
+  await settle();
+  assert.equal(panel.preview.clicks, 1);
+  return { ...panel, loaded, key };
+}
+
+test('a trusted collapsed preview expanded and clicked logs one allowed row, via the Waiting list or an activity row', async () => {
+  for (const [path, ruleFrom] of Object.entries(PATHS)) {
+    const { loaded, key, expand } = await previewWaiting(ruleFrom);
+    assert.deepEqual(rowsOf(loaded.store.local.log, key), ['pending'], path);
+    const buttons = expand();
+    loaded.ctx.scan();
+    await settle();
+    assert.equal(buttons[0].clicks, 1, path);
+    assert.deepEqual(rowsOf(loaded.store.local.log, key), ['allowed'], path);
+  }
+});
+
+test('a trusted preview that goes away without a click still logs handled', async () => {
+  const { loaded, key, dismiss } = await previewWaiting(PATHS.waiting);
+  dismiss();
+  loaded.ctx.scan();
+  await settle();
+  assert.deepEqual(rowsOf(loaded.store.local.log, key), ['handled']);
 });

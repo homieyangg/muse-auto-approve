@@ -1,46 +1,58 @@
 'use strict';
 
 // "Trust" on a recent-activity row: which rows offer it, and undoing the one rule a click changed. The rule itself is
-// AAM.ruleChange, the one the Waiting list saves for the same card and scope; saving goes through the page's saveSettings
+// AAM.ruleChange on the input content.js froze when the card was listed in Waiting (entry.waitingInput), so it is the rule
+// the Waiting list showed for that card; saving goes through the page's saveSettings
 const AAT = (() => {
   const aam = typeof AAM !== 'undefined' ? AAM : require('./shared.js');
 
-  // The Waiting-list item for a log row, with the fields allowPending reads. A waiting website card carries no policy;
-  // the row's policy is muse's data, logged for website rows too
-  function rowItem(entry) {
-    const host = entry.host || '';
-    return { key: entry.key, host, chat: entry.chat || '', action: entry.action || '', policy: host ? '' : entry.policy || '', site: entry.site || '' };
+  const INPUT_FIELDS = ['key', 'host', 'chat', 'action', 'policy', 'site'];
+
+  // The row's frozen Waiting-list input, or null: never listed in Waiting, written before it was kept, read differently
+  // since (inputChanged), or not the row's own card
+  function rowInput(entry) {
+    const input = entry.waitingInput;
+    if (!input || typeof input !== 'object' || entry.inputChanged) return null;
+    if (!INPUT_FIELDS.every(f => typeof input[f] === 'string')) return null;
+    if (input.key !== entry.key || input.key !== aam.cardKey(input)) return null;
+    return input;
   }
 
   // The Waiting-list scope behind "Any chat" ('any') and "Only <chat>" ('only'); '' when the row has no such choice
-  function scopeOf(entry, pick) {
-    if (pick === 'only' && !entry.chat) return '';
+  function scopeOf(input, pick) {
     if (pick !== 'any' && pick !== 'only') return '';
-    if (entry.host) return pick === 'only' ? 'siteChat' : 'site';
+    if (pick === 'only' && !input.chat) return '';
+    if (input.host) return pick === 'only' ? 'siteChat' : 'site';
     return pick === 'only' ? 'actionChat' : 'action';
   }
 
   function picks(entry) {
-    return entry.chat ? ['any', 'only'] : ['any'];
+    return rowInput(entry)?.chat ? ['any', 'only'] : ['any'];
   }
 
-  // Rows logged before 1.5.0 have no purchase field and stay without the button. A website row needs its host, an action
-  // or upload row its title (an upload row also has its site), as the Waiting list does
+  const listOf = input => (input.host ? 'sites' : 'actions');
+  const duplicateIds = rules => new Set(rules.map(r => r.id)).size !== rules.length;
+
+  // Rows logged before 1.5.0 have no purchase field and stay without the button. The input needs a host (website) or an
+  // action title (action, upload), and an upload its site, so no site-less upload rule is ever saved
   function eligible(entry) {
     if (!Object.prototype.hasOwnProperty.call(entry, 'purchase')) return false;
-    if (entry.purchase === true || aam.isPurchase(entry)) return false;
-    return !!(entry.host || entry.action);
+    const input = rowInput(entry);
+    if (!input || entry.purchase === true || aam.isPurchase(entry) || aam.isPurchase(input)) return false;
+    if (input.policy === aam.UPLOAD_POLICY && !input.site) return false;
+    return !!(input.host || input.action);
   }
 
   // Whether the card would be clicked without asking today: the guard's mode rule (Allow everything covers websites and
   // uploads, and actions only with includeActions on) or a trust rule
   function covered(settings, entry) {
-    const item = rowItem(entry);
-    return (settings.mode === 'all' && !!(item.host || item.site || settings.includeActions)) || aam.isTrusted(settings, item);
+    const input = rowInput(entry);
+    return (settings.mode === 'all' && !!(input.host || input.site || settings.includeActions)) || aam.isTrusted(settings, input);
   }
 
+  // A list with duplicate ids (an imported file, say) can't tie Undo to one rule, so it gets no button
   function trustable(settings, entry) {
-    return eligible(entry) && !covered(settings, entry);
+    return eligible(entry) && !covered(settings, entry) && !duplicateIds(settings[listOf(rowInput(entry))] || []);
   }
 
   // Newest first; only the newest entry of each card gets the button
@@ -60,12 +72,15 @@ const AAT = (() => {
   // The settings patch for a pick and the record of the one rule it changed (prev null when it added the rule), or null
   // when the row offers nothing for this pick. change is null only if the patch changed no rule
   function trustPlan(settings, entry, pick) {
-    const scope = scopeOf(entry, pick);
-    if (!scope || !trustable(settings, entry)) return null;
-    const patch = aam.ruleChange(settings, rowItem(entry), scope);
-    const list = entry.host ? 'sites' : 'actions';
+    if (!trustable(settings, entry)) return null;
+    const input = rowInput(entry);
+    const scope = scopeOf(input, pick);
+    if (!scope) return null;
+    const patch = aam.ruleChange(settings, input, scope);
+    const list = listOf(input);
     const before = settings[list] || [];
     const after = patch[list];
+    if (duplicateIds(after)) return null;
     const i = after.findIndex((rule, j) => !before[j] || canon(before[j]) !== canon(rule));
     const change = i < 0 ? null : { key: entry.key, list, id: after[i].id, prev: before[i] || null, after: after[i] };
     return { patch, change };
@@ -146,14 +161,15 @@ const AAT = (() => {
       const btns = document.createElement('div');
       btns.className = 'pick-btns';
       btns.append(button('btn', t('anyChat'), () => pick(entry, 'any')));
+      const input = rowInput(entry);
       if (picks(entry).includes('only')) {
-        const only = button('btn', t('onlyChat', entry.chat), () => pick(entry, 'only'));
-        only.title = t('onlyChat', entry.chat);
+        const only = button('btn', t('onlyChat', input.chat), () => pick(entry, 'only'));
+        only.title = t('onlyChat', input.chat);
         btns.append(only);
       }
       btns.append(button('btn link', t('cancel'), () => { openKey = ''; render(); }));
       wrap.append(btns);
-      if (!entry.host) {
+      if (!input.host) {
         const note = document.createElement('small');
         note.className = 'muted pick-note';
         note.textContent = t('trustActionNote');
@@ -176,7 +192,7 @@ const AAT = (() => {
     return { states, trustButton, pickButtons, undoButton };
   }
 
-  return { rowItem, scopeOf, picks, eligible, covered, trustable, offers, trustPlan, undoPatch, rowLabel, rowStates, controls };
+  return { rowInput, scopeOf, picks, eligible, covered, trustable, offers, trustPlan, undoPatch, rowLabel, rowStates, controls };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAT;

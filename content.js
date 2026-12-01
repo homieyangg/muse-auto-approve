@@ -56,8 +56,8 @@ const seenIds = new Set();
 const linkedTitles = new Set();
 const settleUntil = new WeakMap();
 const waitingState = new Map();
-// Log only: keys with a click in flight, and the keys whose waiting row was left 'pending' because the card went away
-// while it was being clicked. The click then logs one 'allowed' row in its place, instead of 'handled' plus 'allowed'
+// Log only: keys with a click in flight, and the keys whose waiting row was left 'pending' because the card left the
+// waiting set to be clicked. The click then logs one 'allowed' row in its place, instead of 'handled' plus 'allowed'
 const approving = new Map();
 const heldRows = new Set();
 const unreadableSince = new Map();
@@ -192,6 +192,7 @@ function scan() {
   const now = Date.now();
   const waiting = new Map();
   const busyCards = new Set();
+  const trustedKeys = new Set();
   let trusted = 0;
   for (const [node, buttons] of cards) {
     const card = cardOf(node, buttons);
@@ -199,6 +200,7 @@ function scan() {
     linkActionPolicy(card);
     if (handledElsewhere(buttons, key, now)) {
       trusted++;
+      trustedKeys.add(key);
       busyCards.add(buttons.body);
       continue;
     }
@@ -209,17 +211,18 @@ function scan() {
       continue;
     }
     trusted++;
+    trustedKeys.add(key);
     // 批次卡有一項還在處理時 muse 不理同卡其他項目的點擊，一張卡一輪只按一項；
     // 按完 muse 會重畫整張卡（剩一項時變回單張卡、換新節點），等它畫完再按下一項，免得同一項又被按一次
     if (busyCards.has(buttons.body) || now < (settleUntil.get(buttons.body) || 0)) continue;
     busyCards.add(buttons.body);
     if (now - (handledAt.get(node) || 0) >= RETRY_AFTER_MS) approve(node, buttons, card, key, onceOnly);
   }
-  trusted += reviewPreviews(previews, now, waiting, !trusted);
+  trusted += reviewPreviews(previews, now, waiting, !trusted, trustedKeys);
   const banner = bannerText();
   const tracking = settings.enabled;
   // 其他聊天室的卡片收起來、只剩「檢閱」提示時保留等你決定，不能當成使用者已經處理
-  if (!(tracking && !cards.length && banner && waitingState.size)) syncWaiting([...waiting.values()], now, tracking);
+  if (!(tracking && !cards.length && banner && waitingState.size)) syncWaiting([...waiting.values()], now, tracking, trustedKeys);
   try {
     syncUnreadable(now, tracking);
   } catch (e) {
@@ -273,6 +276,27 @@ function logEvidence(item) {
 const loggedEvidence = e => evidenceOf({ ...e, approvalPolicy: e.policy });
 const sameApproval = (a, b) => !!a.approvalId && a.approvalId === b.approvalId;
 
+// The fields AAM.ruleChange reads, as the Waiting list holds them for a card. A card's waiting row freezes them as
+// waitingInput, the rows that replace it carry them unchanged, and Trust on the row builds its rule from them only
+const INPUT_FIELDS = ['key', 'host', 'chat', 'action', 'policy', 'site'];
+const ruleInput = c => ({ key: AAM.cardKey(c), host: c.host || '', chat: c.chat || '', action: c.action || '', policy: c.policy || '', site: c.site || '' });
+const sameInput = (a, b) => INPUT_FIELDS.every(f => a[f] === b[f]);
+
+// Marks the waiting rows of key whose frozen input some read of the card disagrees with; the mark is never lifted
+function markInputChanged(log, key, reads) {
+  const differs = e => reads.some(r => r.inputChanged || !sameInput(ruleInput(r), e.waitingInput));
+  return log.map(e => (e.key === key && e.result === 'pending' && e.waitingInput && !e.inputChanged && differs(e) ? { ...e, inputChanged: true } : e));
+}
+
+// What the allowed row carries from the waiting rows it replaces: their frozen input when they all hold the same one,
+// marked changed if any of them or any read of the card disagrees. Nothing when a replaced row has none
+function carriedInput(rows, reads) {
+  if (!rows.length || rows.some(e => !e.waitingInput)) return {};
+  const input = rows[0].waitingInput;
+  const changed = rows.some(e => e.inputChanged || !sameInput(e.waitingInput, input)) || reads.some(r => r.inputChanged || !sameInput(ruleInput(r), input));
+  return { waitingInput: input, ...(changed && { inputChanged: true }) };
+}
+
 // The approval data a log row's Trust rests on, merged over reads of one approval. A read that found nothing keeps what
 // another read found; two reads that disagree mark it mixed for good, and a purchase seen once stays a purchase, so a later
 // read never makes a row more trustable
@@ -305,7 +329,9 @@ function shareEvidence(log, item) {
 
 function addWaiting(waiting, item, keepEarlier = false) {
   const prev = waiting.get(item.key);
-  waiting.set(item.key, prev ? { ...(keepEarlier ? prev : item), ...mergeCards(prev, item) } : item);
+  if (!prev) return waiting.set(item.key, item);
+  const inputChanged = !!prev.inputChanged || !!item.inputChanged || !sameInput(ruleInput(prev), ruleInput(item));
+  waiting.set(item.key, { ...(keepEarlier ? prev : item), ...mergeCards(prev, item), ...(inputChanged && { inputChanged }) });
 }
 
 // 同一筆審批剛按過就先跳過等 muse 收掉：右側面板開著時聊天室和面板各一份，批次卡縮回單張卡時也會換新節點。
@@ -349,7 +375,7 @@ function panelPreviews() {
 }
 
 // 信任的審批收在預覽列裡就展開它，下一輪再按。展開會把原本那張收起來，所以這輪有卡在按就不動，一輪也只展開一張
-function reviewPreviews(previews, now, waiting, canExpand) {
+function reviewPreviews(previews, now, waiting, canExpand, trustedKeys) {
   let trusted = 0;
   for (const preview of previews) {
     const purchase = purchaseState(preview, preview);
@@ -365,6 +391,7 @@ function reviewPreviews(previews, now, waiting, canExpand) {
       preview.click();
     }
     trusted++;
+    trustedKeys.add(key);
   }
   return trusted;
 }
@@ -381,17 +408,19 @@ async function approve(node, buttons, card, key, onceOnly) {
   // Every read of this card goes into the log entry: the scan's, the pre-click re-reads, and what was read while it waited
   const reads = [card];
   const kind = await clickAllow(node, buttons, settings.preferAlways && !onceOnly, target => stillAllowed(node, buttons, key, onceOnly, target, reads));
-  const evidence = [...reads, ...(waited ? [waited] : [])].reduce(mergeCards);
+  const allReads = [...reads, ...(waited ? [waited] : [])];
+  const evidence = allReads.reduce(mergeCards);
   if (approving.get(key) > 1) approving.set(key, approving.get(key) - 1);
   else approving.delete(key);
   const held = heldRows.delete(key);
-  if (!kind) return releaseRefused(node, buttons, key, onceOnly, evidence, held);
+  if (!kind) return releaseRefused(node, buttons, key, onceOnly, evidence, held, allReads);
   waitingState.delete(key);
   console.info('[MAA] approved', card.host || card.action, card.chat);
   updateLocal({ log: [], approvals: 0, allowOnce: [] }, data => {
     const shared = shareEvidence(data.log, { key, ...evidence });
-    const entry = { ts: Date.now(), key, host: card.host, chat: card.chat, title: card.title, action: card.action, ...logEvidence(shared.evidence), site: card.site, result: 'allowed', kind };
-    const log = shared.log.filter(e => !(e.key === key && e.result === 'pending'));
+    const replaced = shared.log.filter(e => e.key === key && e.result === 'pending');
+    const entry = { ts: Date.now(), key, host: card.host, chat: card.chat, title: card.title, action: card.action, ...logEvidence(shared.evidence), site: card.site, result: 'allowed', kind, ...carriedInput(replaced, allReads) };
+    const log = shared.log.filter(e => !replaced.includes(e));
     const patch = { log: [entry, ...log].slice(0, AAM.LOG_LIMIT), approvals: data.approvals + 1 };
     if (onceOnly) patch.allowOnce = data.allowOnce.filter(k => k !== key);
     return patch;
@@ -422,9 +451,9 @@ function freshlyMarked(node) {
 // The click was refused on fresh data: forget it was handled so the next scan lists the card as waiting. What the refusing
 // read saw (a purchase, say) goes onto the card's rows, which this scan may already have marked handled. held: the scan
 // left the card's waiting rows 'pending' for the click; they become 'handled' now, as they would have without the click
-function releaseRefused(node, buttons, key, onceOnly, evidence, held) {
+function releaseRefused(node, buttons, key, onceOnly, evidence, held, reads) {
   updateLocal({ log: [] }, data => {
-    const log = held ? data.log.map(e => (e.key === key && e.result === 'pending' ? { ...e, result: 'handled' } : e)) : data.log;
+    const log = held ? markInputChanged(data.log, key, reads).map(e => (e.key === key && e.result === 'pending' ? { ...e, result: 'handled' } : e)) : data.log;
     return { log: shareEvidence(log, { key, ...evidence }).log };
   });
   handledAt.delete(node);
@@ -474,7 +503,7 @@ async function openAlwaysItem(menu) {
 }
 
 // 跟上一輪比對：新出現的記成等你決定，消失的代表使用者自己在 muse 處理了，最後回報給背景算工具列數字
-function syncWaiting(waiting, now, tracking) {
+function syncWaiting(waiting, now, tracking, trustedKeys = new Set()) {
   if (!tracking) waiting = [];
   const seen = new Set(waiting.map(w => w.key));
   const added = waiting.filter(w => !waitingState.has(w.key));
@@ -484,9 +513,15 @@ function syncWaiting(waiting, now, tracking) {
   for (const k of gone) waitingState.delete(k);
   const refreshed = refreshEvidence(waiting, added);
   if (!waitingState.size) blockedBanner = { text: '', at: 0 };
-  // A card that left because it is being clicked keeps its 'pending' row for the click to replace
-  for (const k of gone) if (approving.has(k)) heldRows.add(k);
-  if (added.length || gone.length || refreshed.length) recordWaitingChanges(added, gone.filter(k => !approving.has(k)), refreshed);
+  // A card that left because the extension is clicking it, or will (trusted now, or a trusted preview it expands), keeps its
+  // 'pending' row for the click to replace. Once nothing on the page is handling it, the row turns 'handled' as on main
+  const busy = k => approving.has(k) || trustedKeys.has(k);
+  if (!tracking) heldRows.clear();
+  for (const k of gone) if (busy(k)) heldRows.add(k);
+  const released = [...heldRows].filter(k => !busy(k));
+  for (const k of released) heldRows.delete(k);
+  const handled = [...gone.filter(k => !busy(k)), ...released];
+  if (added.length || gone.length || released.length || refreshed.length) recordWaitingChanges(added, handled, refreshed);
   const items = [...waitingState.values()];
   const report = items.map(i => i.key).join('\n');
   if (report === lastReported) return;
@@ -503,8 +538,9 @@ function refreshEvidence(waiting, added) {
     const prev = waitingState.get(w.key);
     if (!prev || added.includes(w)) continue;
     const evidence = mergeCards(prev, w);
-    if (JSON.stringify(evidence) === JSON.stringify(evidenceOf(prev))) continue;
-    waitingState.set(w.key, { ...prev, ...evidence });
+    const inputChanged = !!prev.inputChanged || !!w.inputChanged || !sameInput(ruleInput(prev), ruleInput(w));
+    if (JSON.stringify(evidence) === JSON.stringify(evidenceOf(prev)) && inputChanged === !!prev.inputChanged) continue;
+    waitingState.set(w.key, { ...prev, ...evidence, ...(inputChanged && { inputChanged }) });
     refreshed.push(waitingState.get(w.key));
   }
   return refreshed;
@@ -514,11 +550,11 @@ function recordWaitingChanges(added, gone, refreshed = []) {
   updateLocal({ log: [], dismissed: [] }, data => {
     // The log is shared by every muse tab, so a row is filled only by reads of the approval that wrote it
     let log = data.log.map(e => (gone.includes(e.key) && e.result === 'pending' ? { ...e, result: 'handled' } : e));
-    for (const w of refreshed) log = shareEvidence(log, w).log;
+    for (const w of refreshed) log = markInputChanged(shareEvidence(log, w).log, w.key, [w]);
     const fresh = added.map(w => {
       const shared = shareEvidence(log, w);
       log = shared.log;
-      return { ts: Date.now(), key: w.key, host: w.host, chat: w.chat, title: w.title, action: w.action, ...logEvidence(shared.evidence), site: w.site, result: 'pending' };
+      return { ts: Date.now(), key: w.key, host: w.host, chat: w.chat, title: w.title, action: w.action, ...logEvidence(shared.evidence), site: w.site, result: 'pending', waitingInput: ruleInput(w), ...(w.inputChanged && { inputChanged: true }) };
     });
     return { log: [...fresh, ...log].slice(0, AAM.LOG_LIMIT), dismissed: data.dismissed.filter(k => waitingState.has(k)) };
   });
