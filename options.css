@@ -81,3 +81,4 @@ h1 { font-size: 24px; margin: 0 0 6px; }
   .list { width: 100%; }
   .detail { width: 100%; }
 }
+#save-error { max-width: 860px; margin: 0 0 16px; font-size: 13px; }

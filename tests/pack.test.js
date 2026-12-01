@@ -18,6 +18,8 @@ function scriptsInManifest() {
   const manifest = JSON.parse(read('manifest.json'));
   const files = manifest.content_scripts.flatMap(c => c.js);
   files.push(manifest.background.service_worker, manifest.action.default_popup, manifest.options_ui.page);
+  const imports = read(manifest.background.service_worker).match(/importScripts\(([^)]*)\)/);
+  if (imports) files.push(...[...imports[1].matchAll(/'([^']+)'/g)].map(m => m[1]));
   return files;
 }
 

@@ -368,6 +368,9 @@
   "importFailed": {
     "message": "Couldn't read settings from that file."
   },
+  "saveFailed": {
+    "message": "Couldn't save the change, so the saved settings are shown. Reopen this page and try again."
+  },
   "importConfirm": {
     "message": "Importing replaces your current settings. Continue?"
   },

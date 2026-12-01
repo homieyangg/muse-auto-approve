@@ -368,6 +368,9 @@
   "importFailed": {
     "message": "這個檔案讀不出設定。"
   },
+  "saveFailed": {
+    "message": "變更沒有存成功，畫面顯示的是目前儲存的設定。請重新開啟這個頁面再試一次。"
+  },
   "importConfirm": {
     "message": "匯入會取代目前的設定，確定嗎？"
   },

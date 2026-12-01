@@ -71,3 +71,4 @@ body { width: 360px; min-height: 480px; }
 .add .btn { border-radius: 8px; white-space: nowrap; }
 .links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 2px 6px; font-size: 13px; }
 .row.off > div { opacity: .5; }
+#save-error { margin: 12px 14px 0; }

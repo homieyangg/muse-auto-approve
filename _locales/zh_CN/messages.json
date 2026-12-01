@@ -368,6 +368,9 @@
   "importFailed": {
     "message": "无法从这个文件读取设置。"
   },
+  "saveFailed": {
+    "message": "更改没有保存成功，页面显示的是当前保存的设置。请重新打开这个页面再试一次。"
+  },
   "importConfirm": {
     "message": "导入会覆盖当前设置，确定继续吗？"
   },

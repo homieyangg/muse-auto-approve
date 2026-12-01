@@ -317,9 +317,8 @@ function linkActionPolicy(card) {
   if (!card.policy || linkedTitles.has(card.action)) return;
   if (!settings.actions.some(a => a.title === card.action && !a.policy)) return;
   linkedTitles.add(card.action);
-  chrome.storage.sync.get({ actions: [] })
-    .then(({ actions }) => chrome.storage.sync.set({ actions: actions.map(a => (a.title === card.action && !a.policy ? { ...a, policy: card.policy } : a)) }))
-    .catch(() => {});
+  // Best effort, as before: if background.js doesn't take the change, the rule keeps matching by title only
+  AAM.updateSettings({ op: 'linkActionPolicy', title: card.action, policy: card.policy }).catch(() => {});
 }
 
 function rememberSeen(ids) {

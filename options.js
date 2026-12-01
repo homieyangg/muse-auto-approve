@@ -34,11 +34,23 @@ async function loadState() {
   pendingByTab = session.pendingByTab;
 }
 
-function saveSettings(patch) {
-  settings = { ...settings, ...patch };
+// Sends one settings change to background.js and redraws from storage. Resolves { ok, result }; on failure the error shows
+// and the page keeps the stored settings
+async function saveChange(change) {
+  let ok = true, result = null;
+  try {
+    result = await AAM.updateSettings(change);
+  } catch (e) {
+    ok = false;
+    console.error('[MAA] settings change failed', e);
+  }
+  $('#save-error').hidden = ok;
+  await loadState();
   renderAll();
-  return chrome.storage.sync.set(patch);
+  return { ok, result };
 }
+
+const saveValue = values => saveChange({ op: 'set', values });
 
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
@@ -65,7 +77,6 @@ function check(type, checked, text, onChange, name) {
 }
 
 const sep = () => (I18N.code === 'en' ? ', ' : '、');
-const sameHost = (a, b) => AAM.hostMatches({ host: a, sub: false }, b);
 
 // 可挑的聊天室：muse 側邊欄記下的，加上信任清單、網站限定的聊天室、紀錄和等你決定裡的
 function knownChats() {
@@ -103,8 +114,8 @@ function renderGeneral() {
   $('#lang').value = settings.lang;
 }
 
-function updateSite(id, patch) {
-  return saveSettings({ sites: settings.sites.map(s => (s.id === id ? { ...s, ...patch } : s)) });
+function updateSite(id, fields) {
+  return saveChange({ op: 'update', list: 'sites', id, fields });
 }
 
 function siteScopeText(site) {
@@ -158,7 +169,7 @@ function siteDetail(site) {
     if (host && host !== site.host) updateSite(site.id, { host });
   });
   const remove = el('button', { className: 'btn danger', textContent: t('deleteRule') });
-  remove.addEventListener('click', () => { saveSettings({ sites: settings.sites.filter(s => s.id !== site.id) }); renderSites(true); });
+  remove.addEventListener('click', async () => { await saveChange({ op: 'remove', list: 'sites', id: site.id }); renderSites(true); });
   return [
     el('div', { className: 'detail-head' }, glyph(GLOBE), el('b', { textContent: site.host })),
     el('label', { className: 'field-label', textContent: t('siteLabel') }), input, error,
@@ -175,14 +186,14 @@ function newSiteForm() {
   const input = el('input', { className: 'text-input', placeholder: t('sitePlaceholder') });
   const error = el('p', { className: 'error', textContent: t('siteInvalid'), hidden: true });
   const create = el('button', { className: 'btn primary', textContent: t('create') });
-  create.addEventListener('click', () => {
+  create.addEventListener('click', async () => {
     const host = AAM.normalizeHost(input.value);
     error.hidden = !!host;
     if (!host) return;
-    const existing = settings.sites.find(s => sameHost(s.host, host));
-    selectedSite = existing ? existing.id : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-    const rule = { id: selectedSite, host, sub: sub || !!existing?.sub, chats, on: true };
-    saveSettings({ sites: existing ? settings.sites.map(s => (s.id === existing.id ? rule : s)) : [...settings.sites, rule] });
+    // background.js merges into the stored rule for the same host, if any, and replies with the rule's id
+    const { ok, result } = await saveChange({ op: 'setSiteRule', id: AAM.newId(), host, sub, chats });
+    if (!ok) return;
+    selectedSite = result;
     renderSites(true);
   });
   return [
@@ -207,7 +218,7 @@ function chatEntry(chat) {
   const entry = el('div', { className: `entry${chat.id === selectedChat ? ' on' : ''}${chat.on ? '' : ' off'}` },
     glyph(BUBBLE),
     el('div', {}, el('b', { textContent: chat.name }), el('small', { textContent: t('chatAllSites') })),
-    toggle(chat.on, on => saveSettings({ chats: settings.chats.map(c => (c.id === chat.id ? { ...c, on } : c)) })));
+    toggle(chat.on, on => saveChange({ op: 'update', list: 'chats', id: chat.id, fields: { on } })));
   entry.addEventListener('click', e => {
     if (e.target.closest('.sw')) return;
     selectedChat = chat.id;
@@ -221,7 +232,7 @@ function chatDetail(chat) {
   for (const e of local.log) if (e.chat === chat.name && e.host && !seen.has(e.host)) seen.set(e.host, e.ts);
   const recent = [...seen].slice(0, 8).map(([host, ts]) => `${host}・${I18N.clock(ts)}`);
   const remove = el('button', { className: 'btn danger', textContent: t('deleteRule') });
-  remove.addEventListener('click', () => { saveSettings({ chats: settings.chats.filter(c => c.id !== chat.id) }); renderChats(true); });
+  remove.addEventListener('click', async () => { await saveChange({ op: 'remove', list: 'chats', id: chat.id }); renderChats(true); });
   const list = el('div', { className: 'recent-sites' });
   recent.forEach((line, i) => { if (i) list.append(el('br')); list.append(line); });
   return [
@@ -233,10 +244,10 @@ function chatDetail(chat) {
   ];
 }
 
-function addChat(name) {
-  const chats = AAM.addChatRule(settings.chats, name);
-  selectedChat = chats.find(c => c.name === name).id;
-  saveSettings({ chats });
+async function addChat(name) {
+  const { ok, result } = await saveChange({ op: 'addChatRule', name });
+  if (!ok) return;
+  selectedChat = result;
   renderChats(true);
 }
 
@@ -269,8 +280,8 @@ function renderChats(force) {
   $('#chat-detail').replaceChildren(...(chat ? chatDetail(chat) : newChatForm()));
 }
 
-function updateAction(id, patch) {
-  return saveSettings({ actions: settings.actions.map(a => (a.id === id ? { ...a, ...patch } : a)) });
+function updateAction(id, fields) {
+  return saveChange({ op: 'update', list: 'actions', id, fields });
 }
 
 function actionEntry(action) {
@@ -334,7 +345,7 @@ function actionDetail(action) {
   const stats = el('p', { className: 'stats', textContent: actionStatsText(action) });
   const site = action.site ? uploadSiteFields(action, current) : null;
   const remove = el('button', { className: 'btn danger', textContent: t('deleteRule') });
-  remove.addEventListener('click', () => { saveSettings({ actions: settings.actions.filter(a => a.id !== action.id) }); renderActions(true); });
+  remove.addEventListener('click', async () => { await saveChange({ op: 'remove', list: 'actions', id: action.id }); renderActions(true); });
   actionPanel = {
     id: action.id,
     upload: !!action.site,
@@ -395,7 +406,7 @@ function renderActions(force) {
   $('#action-detail').replaceChildren(...(action ? actionDetail(action) : []));
 }
 
-const trustControls = AAT.controls({ t, storage: chrome.storage.sync, render: () => renderLog() });
+const trustControls = AAT.controls({ t, save: saveChange, render: () => renderLog() });
 
 function trustCell({ state, undo, open }, entry) {
   if (state === 'offer') return trustControls.trustButton(entry, open);
@@ -447,7 +458,7 @@ async function importSettings(file) {
     const data = JSON.parse(await file.text());
     const clean = AAM.sanitizeSettings(data.settings || data);
     if (!confirm(t('importConfirm'))) { result.hidden = true; return; }
-    await chrome.storage.sync.set(clean);
+    if (!(await saveChange({ op: 'import', settings: clean })).ok) throw new Error('import not saved');
     result.className = '';
     result.textContent = t('importDone', clean.sites.length, clean.chats.length);
   } catch {
@@ -458,13 +469,13 @@ async function importSettings(file) {
 
 function bind() {
   window.addEventListener('hashchange', renderNav);
-  $('#enabled').addEventListener('change', e => saveSettings({ enabled: e.target.checked }));
-  document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', () => saveSettings({ mode: r.value })));
-  $('#prefer-always').addEventListener('change', e => saveSettings({ preferAlways: e.target.checked }));
-  $('#open-background').addEventListener('change', e => saveSettings({ openBackground: e.target.checked }));
-  $('#include-actions').addEventListener('change', e => saveSettings({ includeActions: e.target.checked }));
+  $('#enabled').addEventListener('change', e => saveValue({ enabled: e.target.checked }));
+  document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', () => saveValue({ mode: r.value })));
+  $('#prefer-always').addEventListener('change', e => saveValue({ preferAlways: e.target.checked }));
+  $('#open-background').addEventListener('change', e => saveValue({ openBackground: e.target.checked }));
+  $('#include-actions').addEventListener('change', e => saveValue({ includeActions: e.target.checked }));
   $('#lang').append(...I18N.LANGUAGES.map(l => el('option', { value: l.code, textContent: l.label })));
-  $('#lang').addEventListener('change', async e => { await saveSettings({ lang: e.target.value }); location.reload(); });
+  $('#lang').addEventListener('change', async e => { if ((await saveValue({ lang: e.target.value })).ok) location.reload(); });
   $('#site-new').addEventListener('click', () => { selectedSite = 'new'; renderSites(true); });
   $('#chat-new').addEventListener('click', () => { selectedChat = 'new'; renderChats(true); });
   document.querySelectorAll('#log-filter [data-filter]').forEach(a => a.addEventListener('click', () => { logFilter = a.dataset.filter; renderLog(); }));

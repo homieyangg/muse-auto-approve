@@ -208,6 +208,32 @@ const AAM = (() => {
     return [...chats, { id: newId(), name, on: true }];
   }
 
+  const SAVE_TIMEOUT_MS = 4000;
+  const SAVE_RETRY_MS = 500;
+
+  // One try at a settings change: background.js's result, or a rejection when it errors or nothing answers in time
+  function sendChange(send, change, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('settings change timed out')), timeoutMs);
+      Promise.resolve()
+        .then(() => send({ type: 'settings', change }))
+        .then(reply => (reply?.ok ? resolve(reply.result ?? null) : reject(new Error(reply?.error || 'settings change got no reply'))))
+        .catch(reject)
+        .finally(() => clearTimeout(timer));
+    });
+  }
+
+  // Sends one settings change (see settings.js) to background.js, which applies it to the stored value. A worker that is
+  // restarting or an extension being reloaded gets one retry; after that it rejects. Pages never write the lists themselves
+  async function updateSettings(change, { send = msg => chrome.runtime.sendMessage(msg), timeoutMs = SAVE_TIMEOUT_MS, retryMs = SAVE_RETRY_MS } = {}) {
+    try {
+      return await sendChange(send, change, timeoutMs);
+    } catch {
+      await new Promise(resolve => setTimeout(resolve, retryMs));
+      return sendChange(send, change, timeoutMs);
+    }
+  }
+
   // 各分頁回報的等你決定合併成一份，同一張卡只留最早的時間
   function mergePending(byTab, dismissed = []) {
     const map = new Map();
@@ -256,7 +282,7 @@ const AAM = (() => {
     return out;
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, isTrusted, isPurchase, addSiteRule, addActionRule, addChatRule, newId, mergePending, sanitizeSettings };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, isTrusted, isPurchase, addSiteRule, addActionRule, addChatRule, newId, updateSettings, mergePending, sanitizeSettings };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;

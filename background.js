@@ -1,6 +1,6 @@
 'use strict';
 
-importScripts('shared.js');
+importScripts('shared.js', 'trust.js', 'settings.js');
 
 const BADGE_COLOR = '#dc2626';
 let sessionQueue = Promise.resolve();
@@ -67,6 +67,9 @@ chrome.runtime.onStartup.addListener(runSetup);
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === 'pending' && sender.tab) setTabPending(sender.tab.id, Array.isArray(msg.items) ? msg.items : []);
 });
+
+// Every write of the trusted lists and other synced settings goes through this one queue
+chrome.runtime.onMessage.addListener(AAS.handler(AAS.queue(chrome.storage.sync)));
 
 chrome.tabs.onRemoved.addListener(tabId => setTabPending(tabId, []));
 

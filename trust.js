@@ -118,8 +118,8 @@ const AAT = (() => {
     return out;
   }
 
-  // storage is chrome.storage.sync. chrome.storage has no compare-and-set, so the sites list is read right before the write,
-  // with nothing awaited in between, instead of using the page's copy
+  // storage is chrome.storage.sync. Run by background.js's settings queue (settings.js), which serializes it with every other
+  // settings write; the sites list is read right before the write instead of using the page's copy
   async function trust(storage, entry, scope) {
     const plan = planTrust(await storage.get(aam.SETTINGS_DEFAULTS), entry, scope);
     if (!plan) return null;
@@ -133,8 +133,9 @@ const AAT = (() => {
     return !!patch;
   }
 
-  // Row controls for the popup and the options page. The undo record lives until the next trust click or the page closes
-  function controls({ t, storage, render }) {
+  // Row controls for the popup and the options page. save sends a settings change to background.js and resolves { ok, result }.
+  // The undo record lives until the next trust click or the page closes
+  function controls({ t, save, render }) {
     let openKey = '';
     let last = null;
     const button = (className, text, onClick) => {
@@ -156,7 +157,8 @@ const AAT = (() => {
 
     async function pick(entry, scope) {
       openKey = '';
-      last = await trust(storage, entry, scope);
+      const { ok, result } = await save({ op: 'trust', entry, scope });
+      if (ok) last = result;
       render();
     }
 
@@ -178,8 +180,8 @@ const AAT = (() => {
         const change = last;
         last = null;
         render();
-        // Changed elsewhere since the click: keep showing Trusted, without Undo
-        if (change && !(await undo(storage, change))) last = change;
+        // Changed elsewhere since the click, or not saved: keep the record; Undo shows again only while it still applies
+        if (change && !(await save({ op: 'undoTrust', change })).result) last = change;
         render();
       });
     }

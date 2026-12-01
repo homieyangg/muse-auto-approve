@@ -30,11 +30,23 @@ async function loadState() {
   pendingByTab = session.pendingByTab;
 }
 
-function saveSettings(patch) {
-  settings = { ...settings, ...patch };
+// Sends one settings change to background.js and redraws from storage. Resolves { ok, result }; on failure the error shows
+// and the page keeps the stored settings
+async function saveChange(change) {
+  let ok = true, result = null;
+  try {
+    result = await AAM.updateSettings(change);
+  } catch (e) {
+    ok = false;
+    console.error('[MAA] settings change failed', e);
+  }
+  $('#save-error').hidden = ok;
+  await loadState();
   render();
-  return chrome.storage.sync.set(patch);
+  return { ok, result };
 }
+
+const saveValue = values => saveChange({ op: 'set', values });
 
 const sep = () => (I18N.code === 'en' ? ', ' : '、');
 const label = item => AAM.cardLabel(item, t) || t('fromUnknown');
@@ -161,16 +173,18 @@ function renderPending() {
 // 依選的範圍加進信任清單；「只允許這一次」交給 content script 按掉那張卡，但不記住
 async function allowPending(item, scope) {
   resolved.add(item.key);
+  render();
   if (scope === 'once') {
-    render();
     await chrome.storage.local.set({ allowOnce: [...new Set([...local.allowOnce, item.key])] });
-  } else if (scope === 'chat') {
-    await saveSettings({ chats: AAM.addChatRule(settings.chats, item.chat) });
-  } else if (scope === 'action' || scope === 'actionChat') {
-    await saveSettings({ actions: AAM.addActionRule(settings.actions, item.action, { chat: scope === 'actionChat' ? item.chat : '', policy: item.policy, site: item.site }) });
-  } else {
-    await saveSettings({ sites: AAM.addSiteRule(settings.sites, item.host, { chat: scope === 'siteChat' ? item.chat : '' }) });
+    return;
   }
+  let change;
+  if (scope === 'chat') change = { op: 'addChatRule', name: item.chat };
+  else if (scope === 'action' || scope === 'actionChat') change = { op: 'addActionRule', title: item.action, chat: scope === 'actionChat' ? item.chat : '', policy: item.policy, site: item.site };
+  else change = { op: 'addSiteRule', host: item.host, chat: scope === 'siteChat' ? item.chat : '' };
+  if ((await saveChange(change)).ok) return;
+  resolved.delete(item.key);
+  render();
 }
 
 async function dismissPending(item) {
@@ -197,7 +211,7 @@ function renderSites() {
     site.sub ? t('withSub', site.host) : site.host,
     site.chats.length ? t('onlyChats', site.chats.join(sep())) : t('anyChat'),
     !site.on,
-    () => saveSettings({ sites: settings.sites.filter(s => s.id !== site.id) }),
+    () => saveChange({ op: 'remove', list: 'sites', id: site.id }),
   ));
   $('#site-list').replaceChildren(...rows);
   $('#site-list').hidden = !rows.length;
@@ -209,7 +223,7 @@ function renderActions() {
     label(action),
     action.chats.length ? t('onlyChats', action.chats.join(sep())) : t('anyChat'),
     !action.on,
-    () => saveSettings({ actions: settings.actions.filter(a => a.id !== action.id) }),
+    () => saveChange({ op: 'remove', list: 'actions', id: action.id }),
   ));
   $('#action-list').replaceChildren(...rows);
   $('#action-list').hidden = !rows.length;
@@ -223,7 +237,7 @@ function recentChats() {
 
 function renderChats() {
   const rows = settings.chats.map(chat => row(chat.name, t('chatAllSites'), !chat.on,
-    () => saveSettings({ chats: settings.chats.filter(c => c.id !== chat.id) })));
+    () => saveChange({ op: 'remove', list: 'chats', id: chat.id })));
   $('#chat-list').replaceChildren(...rows);
   $('#chat-list').hidden = !rows.length;
   $('#chats-empty').hidden = rows.length > 0;
@@ -231,13 +245,13 @@ function renderChats() {
   const addable = recent.filter(name => !settings.chats.some(c => c.name === name));
   $('#recent-chats').replaceChildren(...addable.map(name => {
     const link = Object.assign(document.createElement('a'), { textContent: `＋ ${name}` });
-    link.addEventListener('click', () => saveSettings({ chats: AAM.addChatRule(settings.chats, name) }));
+    link.addEventListener('click', () => saveChange({ op: 'addChatRule', name }));
     return link;
   }));
   $('#recent-empty').hidden = recent.length > 0;
 }
 
-const trustControls = AAT.controls({ t, storage: chrome.storage.sync, render: () => renderLog() });
+const trustControls = AAT.controls({ t, save: saveChange, render: () => renderLog() });
 
 // The result sits under the label so the Trust button fits on the right
 function logRow(entry, { state, undo, open }) {
@@ -290,15 +304,15 @@ function openUrl(url) {
 function bind() {
   document.querySelectorAll('[data-go]').forEach(el => el.addEventListener('click', () => go(el.dataset.go)));
   document.querySelectorAll('.back').forEach(el => el.addEventListener('click', () => go('v-home')));
-  $('#enabled').addEventListener('change', e => saveSettings({ enabled: e.target.checked }));
-  $('#mode').addEventListener('change', e => saveSettings({ mode: e.target.value }));
-  $('#prefer-always').addEventListener('change', e => saveSettings({ preferAlways: e.target.checked }));
+  $('#enabled').addEventListener('change', e => saveValue({ enabled: e.target.checked }));
+  $('#mode').addEventListener('change', e => saveValue({ mode: e.target.value }));
+  $('#prefer-always').addEventListener('change', e => saveValue({ preferAlways: e.target.checked }));
   $('#site-form').addEventListener('submit', async e => {
     e.preventDefault();
     const host = AAM.normalizeHost($('#site-input').value);
     $('#site-error').hidden = !!host;
     if (!host) return;
-    await saveSettings({ sites: AAM.addSiteRule(settings.sites, host, { sub: $('#site-sub').checked }) });
+    if (!(await saveChange({ op: 'addSiteRule', host, sub: $('#site-sub').checked })).ok) return;
     $('#site-input').value = '';
     $('#site-sub').checked = false;
   });
