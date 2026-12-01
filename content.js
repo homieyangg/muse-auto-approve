@@ -56,6 +56,10 @@ const seenIds = new Set();
 const linkedTitles = new Set();
 const settleUntil = new WeakMap();
 const waitingState = new Map();
+// Log only: keys with a click in flight, and the keys whose waiting row was left 'pending' because the card went away
+// while it was being clicked. The click then logs one 'allowed' row in its place, instead of 'handled' plus 'allowed'
+const approving = new Map();
+const heldRows = new Set();
 const unreadableSince = new Map();
 let lastUnreadable = { count: 0, at: 0 };
 let lastReviewAt = 0;
@@ -373,11 +377,15 @@ async function approve(node, buttons, card, key, onceOnly) {
   handledKeys.set(key, { at: Date.now(), surface: buttons.surface });
   if (buttons.approvalId) handledIds.set(buttons.approvalId, Date.now());
   settleUntil.set(buttons.body, Date.now() + SETTLE_MS);
+  approving.set(key, (approving.get(key) || 0) + 1);
   // Every read of this card goes into the log entry: the scan's, the pre-click re-reads, and what was read while it waited
   const reads = [card];
   const kind = await clickAllow(node, buttons, settings.preferAlways && !onceOnly, target => stillAllowed(node, buttons, key, onceOnly, target, reads));
   const evidence = [...reads, ...(waited ? [waited] : [])].reduce(mergeCards);
-  if (!kind) return releaseRefused(node, buttons, key, onceOnly, evidence);
+  if (approving.get(key) > 1) approving.set(key, approving.get(key) - 1);
+  else approving.delete(key);
+  const held = heldRows.delete(key);
+  if (!kind) return releaseRefused(node, buttons, key, onceOnly, evidence, held);
   waitingState.delete(key);
   console.info('[MAA] approved', card.host || card.action, card.chat);
   updateLocal({ log: [], approvals: 0, allowOnce: [] }, data => {
@@ -412,9 +420,13 @@ function freshlyMarked(node) {
 }
 
 // The click was refused on fresh data: forget it was handled so the next scan lists the card as waiting. What the refusing
-// read saw (a purchase, say) goes onto the card's rows, which this scan may already have marked handled
-function releaseRefused(node, buttons, key, onceOnly, evidence) {
-  updateLocal({ log: [] }, data => ({ log: shareEvidence(data.log, { key, ...evidence }).log }));
+// read saw (a purchase, say) goes onto the card's rows, which this scan may already have marked handled. held: the scan
+// left the card's waiting rows 'pending' for the click; they become 'handled' now, as they would have without the click
+function releaseRefused(node, buttons, key, onceOnly, evidence, held) {
+  updateLocal({ log: [] }, data => {
+    const log = held ? data.log.map(e => (e.key === key && e.result === 'pending' ? { ...e, result: 'handled' } : e)) : data.log;
+    return { log: shareEvidence(log, { key, ...evidence }).log };
+  });
   handledAt.delete(node);
   handledKeys.delete(key);
   if (buttons.approvalId) handledIds.delete(buttons.approvalId);
@@ -472,7 +484,9 @@ function syncWaiting(waiting, now, tracking) {
   for (const k of gone) waitingState.delete(k);
   const refreshed = refreshEvidence(waiting, added);
   if (!waitingState.size) blockedBanner = { text: '', at: 0 };
-  if (added.length || gone.length || refreshed.length) recordWaitingChanges(added, gone, refreshed);
+  // A card that left because it is being clicked keeps its 'pending' row for the click to replace
+  for (const k of gone) if (approving.has(k)) heldRows.add(k);
+  if (added.length || gone.length || refreshed.length) recordWaitingChanges(added, gone.filter(k => !approving.has(k)), refreshed);
   const items = [...waitingState.values()];
   const report = items.map(i => i.key).join('\n');
   if (report === lastReported) return;
