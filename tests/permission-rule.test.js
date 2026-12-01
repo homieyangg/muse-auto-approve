@@ -61,7 +61,8 @@ test('a rule with neither title nor policy matches nothing', () => {
   for (const c of [actionCard('', ''), actionCard('', POST), actionCard('Post', ''), actionCard('Post', POST)]) assert.equal(AAM.isTrusted(settings, c), false);
 });
 
-test('an upload permission-type rule matches the same policy at its exact site only', () => {
+// One leading www is the same site everywhere in the extension (bareHost), as for the Waiting list's rules and site rules
+test('an upload permission-type rule matches the same policy at its site, with or without www, and nothing else', () => {
   const settings = settingsWith({ actions: [rule('u', { policy: UPLOAD, site: 'files.b.example' })] });
   assert.equal(AAM.isTrusted(settings, uploadCard('files.b.example')), true);
   assert.equal(AAM.isTrusted(settings, uploadCard('www.files.b.example')), true);
@@ -294,4 +295,6 @@ test('permission-type rules are named by their permission type in every locale; 
 test('the action note says Trust saves the permission type only', () => {
   assert.equal(messagesOf('zh_TW').trustActionNote.message, '只存權限類型：之後同一種權限的卡都會自動允許，不看標題。');
   assert.equal(messagesOf('en').trustActionNote.message, 'Saves the permission type only: later cards with the same permission type are approved, whatever their title.');
+  // One leading www is the same site, so the upload note says so instead of promising the exact site
+  for (const locale of LOCALES) assert.match(messagesOf(locale).trustUploadNote.message, /www/, locale);
 });

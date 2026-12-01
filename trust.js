@@ -3,7 +3,7 @@
 // "Trust" on a recent-activity row: which rows offer it, and undoing the one rule a click changed. The rule comes from the
 // input content.js froze when the card was listed in Waiting (entry.waitingInput). A website row saves the Waiting list's
 // site rule for that card (AAM.ruleChange); an action or upload row saves a rule with no title, which matches its
-// permission type (and an upload's exact site) only. Saving goes through the page's saveSettings
+// permission type (and an upload's site, with or without www) only. Saving goes through the page's saveSettings
 const AAT = (() => {
   const aam = typeof AAM !== 'undefined' ? AAM : require('./shared.js');
 
@@ -191,7 +191,7 @@ const AAT = (() => {
       if (!input.host) {
         const note = document.createElement('small');
         note.className = 'muted pick-note';
-        note.textContent = t('trustActionNote');
+        note.textContent = t(input.site ? 'trustUploadNote' : 'trustActionNote');
         wrap.append(note);
       }
       return wrap;

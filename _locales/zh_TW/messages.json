@@ -464,6 +464,9 @@
   "trustActionNote": {
     "message": "只存權限類型：之後同一種權限的卡都會自動允許，不看標題。"
   },
+  "trustUploadNote": {
+    "message": "只存權限類型和這個網站（有沒有 www 都算）：之後上傳到這個網站、同一種權限的卡都會自動允許，不看標題。"
+  },
   "permissionType": {
     "message": "權限類型：$1"
   },
