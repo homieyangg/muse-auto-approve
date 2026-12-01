@@ -1471,6 +1471,53 @@ test('two tabs writing purchase types at once keep both, with no further reads',
   assert.equal('purchasePolicies' in a.store.local, false);
 });
 
+// Codex round 3 on 4271621: one rejected write of type P, the card leaves, storage recovers. The tab keeps P queued and
+// the next scan stores it, so a later non-purchase row of type P is never offered Trust
+test('a rejected purchase write is retried on later scans until stored, after its card is gone', async () => {
+  withHooks();
+  const { card } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  card.setAttribute('data-maa-purchase', '1');
+  const loaded = loadContent();
+  const { set } = loaded.ctx.chrome.storage.local;
+  let failing = 1;
+  loaded.ctx.chrome.storage.local.set = values => (
+    Object.keys(values).some(k => k.startsWith('purchasePolicy:')) && failing-- > 0 ? Promise.reject(new Error('quota')) : set(values));
+  await scanned(loaded);
+  assert.equal(failing, 0);
+  assert.deepEqual(boughtTypes(loaded), []);
+  removeCard(card);
+  actionCardEl('Publish draft? This task is from Chat B.', { policy: PUBLISH, id: 'appr-other' });
+  await scanned(loaded);
+  assert.deepEqual(boughtTypes(loaded), [PUBLISH]);
+  const log = loaded.store.local.log;
+  const row = log.find(e => e.approvalId === 'appr-other');
+  assert.ok(row);
+  assert.equal(AAT.offers(AAM.SETTINGS_DEFAULTS, log).has(row), true);
+  assert.deepEqual(offeredNow(loaded), []);
+  // Stored: the queue is empty and later scans write nothing more
+  const before = Object.keys(loaded.store.local).length;
+  await scanned(loaded);
+  assert.equal(vm.runInContext('unsavedPurchase.policies.size + unsavedPurchase.approvalIds.size', loaded.ctx), 0);
+  assert.equal(Object.keys(loaded.store.local).length, before);
+});
+
+test('a rejected read keeps the purchase type and its approval id queued until a later scan stores them', async () => {
+  withHooks();
+  const { card } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  card.setAttribute('data-maa-purchase', '1');
+  const loaded = loadContent();
+  loaded.store.local.log = [{ key: 'old', approvalId: 'appr-test-95', policy: SHARE, result: 'waiting' }];
+  const { get } = loaded.ctx.chrome.storage.local;
+  let failing = true;
+  loaded.ctx.chrome.storage.local.get = (defaults, cb) => (defaults === null && failing ? Promise.reject(new Error('read')) : get(defaults, cb));
+  await scanned(loaded);
+  assert.deepEqual(boughtTypes(loaded), []);
+  removeCard(card);
+  failing = false;
+  await scanned(loaded);
+  assert.deepEqual(boughtTypes(loaded).sort(), [PUBLISH, SHARE].sort());
+});
+
 test('a purchase write sets only the missing type keys and never touches other local keys', async () => {
   withHooks();
   actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH }).card.setAttribute('data-maa-purchase', '1');
@@ -1516,8 +1563,8 @@ test('click decisions never read the purchase types: a trusted card of a listed 
   loaded.store.local[AAM.purchaseKey(PUBLISH)] = 1;
   await scanned(loaded);
   assert.equal(buttons[0].clicks, 1);
-  // Only notePurchase (and its comment) names the purchase keys
-  const outside = CONTENT.replace(/\/\/ Every read of a card passes here[\s\S]*?\nfunction notePurchase[\s\S]*?\n}\n/, '');
+  // Only notePurchase and storePurchase (and their comments) name the purchase keys
+  const outside = CONTENT.replace(/\/\/ Every read of a card passes here[\s\S]*?\nfunction notePurchase[\s\S]*?\nfunction storePurchase[\s\S]*?\n}\n/, '');
   assert.notEqual(outside, CONTENT);
   assert.match(CONTENT, /purchaseKey/);
   assert.doesNotMatch(outside, /purchaseKey|purchasePoliciesIn|purchasePolicy/);

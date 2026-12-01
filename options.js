@@ -479,13 +479,23 @@ function bind() {
 }
 
 (async () => {
+  // Subscribed before the first load: a change landing between its reads (a purchase type stored after the local
+  // snapshot, say) triggers one more load once the page is drawn
+  let ready = false;
+  let missed = false;
+  chrome.storage.onChanged.addListener(async () => {
+    if (!ready) { missed = true; return; }
+    await loadState();
+    renderAll();
+  });
   await I18N.load();
   await loadState();
   $('#version').textContent = `v${chrome.runtime.getManifest().version}`;
   bind();
   renderAll();
-  chrome.storage.onChanged.addListener(async () => {
+  ready = true;
+  if (missed) {
     await loadState();
     renderAll();
-  });
+  }
 })();

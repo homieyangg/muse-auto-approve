@@ -70,6 +70,8 @@ let blockedBanner = { text: '', at: 0 };
 let lastReported = null;
 let lastChats = '';
 let writeQueue = Promise.resolve();
+// Purchase types (and approval ids whose log rows give more) seen by this tab and not yet stored
+const unsavedPurchase = { policies: new Set(), approvalIds: new Set() };
 
 function labelOf(el) {
   return (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
@@ -187,6 +189,7 @@ function recordChats() {
 // 掃描頁面上的審批卡：信任的按掉，不信任的列進等你決定
 function scan() {
   if (!contextAlive()) return;
+  storePurchase();
   recordChats();
   const cards = settings.enabled ? [...approvalCards()] : [];
   const previews = settings.enabled ? panelPreviews() : [];
@@ -272,14 +275,31 @@ function cardOf(node, buttons) {
 // Each type is its own key and a write sets only keys still missing, so tabs writing at once never undo each other
 function notePurchase(card) {
   if (card.purchase !== true && !AAM.isPurchase(card)) return card;
-  const id = card.approvalId || '';
-  const policies = [card.policy, card.approvalPolicy];
-  updateLocal(null, data => {
-    const ofApproval = id ? (data.log || []).filter(e => e.approvalId === id).flatMap(e => [e.policy, e.waitingInput?.policy]) : [];
-    const keys = [...policies, ...ofApproval].filter(p => typeof p === 'string' && p).map(AAM.purchaseKey);
-    return Object.fromEntries(keys.filter(k => !data[k]).map(k => [k, 1]));
-  });
+  for (const p of [card.policy, card.approvalPolicy]) if (typeof p === 'string' && p) unsavedPurchase.policies.add(p);
+  if (card.approvalId) unsavedPurchase.approvalIds.add(card.approvalId);
+  storePurchase();
   return card;
+}
+
+// Writes what notePurchase queued. A type leaves the queue only once storage holds it, so a failed read or write is
+// retried on the next scan even after the card is gone
+function storePurchase() {
+  if (!unsavedPurchase.policies.size && !unsavedPurchase.approvalIds.size) return;
+  writeQueue = writeQueue.then(async () => {
+    if (!contextAlive() || (!unsavedPurchase.policies.size && !unsavedPurchase.approvalIds.size)) return;
+    const data = await chrome.storage.local.get(null);
+    const ids = [...unsavedPurchase.approvalIds];
+    for (const e of data.log || []) {
+      if (!ids.includes(e.approvalId)) continue;
+      for (const p of [e.policy, e.waitingInput?.policy]) if (typeof p === 'string' && p) unsavedPurchase.policies.add(p);
+    }
+    for (const id of ids) unsavedPurchase.approvalIds.delete(id);
+    const missing = [...unsavedPurchase.policies].filter(p => !data[AAM.purchaseKey(p)]);
+    for (const p of unsavedPurchase.policies) if (!missing.includes(p)) unsavedPurchase.policies.delete(p);
+    if (!missing.length) return;
+    await chrome.storage.local.set(Object.fromEntries(missing.map(p => [AAM.purchaseKey(p), 1])));
+    for (const p of missing) unsavedPurchase.policies.delete(p);
+  }).catch(() => {});
 }
 
 function pendingItem(card, key) {

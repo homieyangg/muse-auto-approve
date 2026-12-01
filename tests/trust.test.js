@@ -806,6 +806,30 @@ test('a scope click checks the stored purchase list first, in the popup and Sett
   }
 });
 
+// Codex round 3 on 4271621: another tab stores the row's purchase type after the page's local read but before its
+// session read returns. The page heard the change while loading and loads once more, so no Trust is shown
+test('a purchase type stored while the page is still loading hides Trust once it loads, in the popup and Settings', async () => {
+  for (const page of ['popup.js', 'options.js']) {
+    for (const kind of KINDS) {
+      const { row } = card(kind, 'Chat A');
+      const env = pageEnv({ page, log: [row], local: marks(['connector.example.other']) });
+      let open;
+      const gate = new Promise(resolve => { open = resolve; });
+      let sessionReads = 0;
+      const { get } = env.ctx.chrome.storage.session;
+      env.ctx.chrome.storage.session.get = defaults => (sessionReads++ ? get(defaults) : gate.then(() => get(defaults)));
+      await flush();
+      assert.equal(sessionReads, 1, `${page} ${kind}`);
+      await env.ctx.chrome.storage.local.set(marks([row.policy]));
+      await flush();
+      open();
+      await flush();
+      assert.equal(sessionReads, 2, `${page} ${kind}`);
+      assert.equal(buttonsIn(env.rows(), 'Trust').length, 0, `${page} ${kind}`);
+    }
+  }
+});
+
 test('a scope click on a type missing from the stored list saves as before, in the popup and Settings', async () => {
   for (const page of ['popup.js', 'options.js']) {
     for (const pick of ['any', 'only']) {
