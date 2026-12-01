@@ -7,6 +7,7 @@ const URLS = {
   issue: `${AAM.REPO_URL}/issues`,
   rate: `${AAM.STORE_URL}/reviews`,
   source: AAM.REPO_URL,
+  changelog: `${AAM.REPO_URL}/releases`,
 };
 const RATE_MIN_APPROVALS = 20;
 const RATE_MIN_MS = 3 * 24 * 60 * 60 * 1000;
@@ -17,6 +18,7 @@ const RESULT_TEXT = { allowed: 'resultAllowed', pending: 'resultPending', skippe
 let settings = { ...AAM.SETTINGS_DEFAULTS };
 let local = { ...AAM.LOCAL_DEFAULTS };
 let pendingByTab = {};
+let newsExpanded = false;
 const resolved = new Set();
 
 async function loadState() {
@@ -92,6 +94,16 @@ function renderHome() {
     const n = local.unreadable.count;
     $('#unreadable-text').textContent = n === 1 ? t('unreadableNoticeOne') : t('unreadableNotice', n);
     $('#unreadable-report').href = unreadableIssueUrl(local.unreadable);
+  }
+  const newsKey = local.newsVersion ? AAM.newsKey(local.newsVersion) : '';
+  const newsRaw = newsKey ? t(newsKey) : '';
+  const newsItems = newsRaw && newsRaw !== newsKey ? newsRaw.split('\n').filter(Boolean).slice(0, 3) : [];
+  const newsVisible = newsItems.length > 0;
+  $('#news').hidden = !newsVisible;
+  if (newsVisible) {
+    $('#news-title').textContent = t('newsTitle', local.newsVersion);
+    $('#news-items').replaceChildren(...newsItems.map(line => Object.assign(document.createElement('li'), { textContent: line })));
+    $('#news').classList.toggle('mini', pending.length > 0 && !newsExpanded);
   }
   $('#mode').value = settings.mode;
   $('#mode-desc').textContent = t(settings.mode === 'all' ? 'modeAllDesc' : 'modeTrustedDesc');
@@ -314,6 +326,23 @@ function bind() {
   $('#unreadable-report').addEventListener('click', e => {
     e.preventDefault();
     openUrl(unreadableIssueUrl(local.unreadable));
+  });
+  $('#news-all').href = URLS.changelog;
+  $('#news-all').addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    openUrl(URLS.changelog);
+  });
+  $('#news-x').addEventListener('click', e => {
+    e.stopPropagation();
+    local.newsVersion = '';
+    $('#news').hidden = true;
+    chrome.storage.local.set({ newsVersion: '' });
+  });
+  $('#news').addEventListener('click', () => {
+    if (!$('#news').classList.contains('mini')) return;
+    newsExpanded = true;
+    $('#news').classList.remove('mini');
   });
 }
 

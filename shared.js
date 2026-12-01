@@ -3,7 +3,7 @@
 // popup、設定頁、背景和 content script 共用的設定結構與判斷規則
 const AAM = (() => {
   const SETTINGS_DEFAULTS = { enabled: true, mode: 'trusted', preferAlways: true, openBackground: true, includeActions: false, lang: 'auto', sites: [], chats: [], actions: [] };
-  const LOCAL_DEFAULTS = { log: [], allowOnce: [], dismissed: [], approvals: 0, installedAt: 0, ratingDismissed: false, museChats: [], unreadable: { count: 0, lastSeen: 0, lang: '' } };
+  const LOCAL_DEFAULTS = { log: [], allowOnce: [], dismissed: [], approvals: 0, installedAt: 0, ratingDismissed: false, museChats: [], unreadable: { count: 0, lastSeen: 0, lang: '' }, lastVersion: '', newsVersion: '' };
   const LOG_LIMIT = 200;
   const STORE_URL = 'https://chromewebstore.google.com/detail/hbcimibdadjhancbpjibbhnhlcflmoii';
   const REPO_URL = 'https://github.com/homieyangg/muse-auto-approve';
@@ -256,7 +256,28 @@ const AAM = (() => {
     return out;
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, isTrusted, isPurchase, addSiteRule, addActionRule, addChatRule, newId, mergePending, sanitizeSettings };
+  function parseMajorMinor(version) {
+    const m = String(version || '').match(/^(\d+)\.(\d+)/);
+    return m ? [Number(m[1]), Number(m[2])] : null;
+  }
+
+  function newsKey(version) {
+    const parts = parseMajorMinor(version);
+    return parts ? `newsItems_${parts[0]}_${parts[1]}` : '';
+  }
+
+  // Decide whether an upgrade should show the what's-new notice.
+  // Fresh installs only record lastVersion; 1.4.x upgrades have no lastVersion yet and are detected via existingUser.
+  function shouldShowNews({ currentVersion, lastVersion, existingUser, hasNotes }) {
+    const cur = parseMajorMinor(currentVersion);
+    if (!cur || !hasNotes) return false;
+    if (!lastVersion) return !!existingUser;
+    const prev = parseMajorMinor(lastVersion);
+    if (!prev) return false;
+    return cur[0] !== prev[0] || cur[1] !== prev[1];
+  }
+
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, isTrusted, isPurchase, addSiteRule, addActionRule, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;

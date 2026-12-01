@@ -3,6 +3,8 @@
 importScripts('shared.js');
 
 const BADGE_COLOR = '#dc2626';
+const NEWS_DOT_COLOR = '#0866ff';
+const DEFAULT_ICON = { 16: 'icons/icon16.png', 32: 'icons/icon32.png' };
 let sessionQueue = Promise.resolve();
 let setupRun = null;
 
@@ -22,17 +24,72 @@ async function migrateFromV1(local, mode) {
 async function ensureSetup() {
   const [{ mode }, local] = await Promise.all([chrome.storage.sync.get('mode'), chrome.storage.local.get(null)]);
   const legacy = ['count', 'enabled', 'preferAlways'].some(k => k in local) || (local.log || []).some(e => !e.result);
-  if (legacy) return migrateFromV1(local, mode);
-  if (mode || local.welcomeShown) return;
-  await chrome.storage.sync.set({ mode: 'trusted' });
-  await chrome.storage.local.set({ installedAt: Date.now(), welcomeShown: true });
-  chrome.tabs.create({ url: 'welcome.html' });
+  const existingUser = legacy || Boolean(local.installedAt || local.welcomeShown);
+  if (legacy) {
+    await migrateFromV1(local, mode);
+  } else if (!mode && !local.welcomeShown) {
+    await chrome.storage.sync.set({ mode: 'trusted' });
+    await chrome.storage.local.set({ installedAt: Date.now(), welcomeShown: true });
+    chrome.tabs.create({ url: 'welcome.html' });
+  }
+  await checkVersionNews(local, existingUser);
+}
+
+async function checkVersionNews(local, existingUser) {
+  const currentVersion = chrome.runtime.getManifest().version;
+  const key = AAM.newsKey(currentVersion);
+  const hasNotes = Boolean(key && chrome.i18n?.getMessage?.(key));
+  const show = AAM.shouldShowNews({
+    currentVersion,
+    lastVersion: local.lastVersion || '',
+    existingUser,
+    hasNotes,
+  });
+  const patch = {};
+  if (show) patch.newsVersion = currentVersion;
+  if (local.lastVersion !== currentVersion) patch.lastVersion = currentVersion;
+  if (Object.keys(patch).length) await chrome.storage.local.set(patch);
+}
+
+// Draw the toolbar icon with a top-right blue dot (#0866ff) and a transparent cutout ring so it reads on light and dark toolbars.
+async function iconWithDot(size) {
+  const res = await fetch(chrome.runtime.getURL(DEFAULT_ICON[size]));
+  const bmp = await createImageBitmap(await res.blob());
+  const canvas = new OffscreenCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(bmp, 0, 0, size, size);
+  bmp.close();
+  const r = size === 16 ? 3 : 6;
+  const ring = size === 16 ? 1 : 2;
+  const cx = size - r - ring;
+  const cy = r + ring;
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r + ring, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = NEWS_DOT_COLOR;
+  ctx.fill();
+  return ctx.getImageData(0, 0, size, size);
+}
+
+async function refreshIcon() {
+  const { newsVersion } = await chrome.storage.local.get({ newsVersion: '' });
+  if (!newsVersion) {
+    await chrome.action.setIcon({ path: DEFAULT_ICON });
+    return;
+  }
+  const [img16, img32] = await Promise.all([iconWithDot(16), iconWithDot(32)]);
+  await chrome.action.setIcon({ imageData: { 16: img16, 32: img32 } });
 }
 
 // 啟動時 onInstalled 和 onStartup 可能同時觸發，共用同一次執行，免得開出兩個歡迎頁
 function runSetup() {
   setupRun = setupRun || ensureSetup().finally(() => { setupRun = null; });
-  return setupRun.then(refreshBadge).catch(e => console.error('[MAA] setup failed', e));
+  return setupRun.then(() => Promise.all([refreshBadge(), refreshIcon()])).catch(e => console.error('[MAA] setup failed', e));
 }
 
 async function refreshBadge() {
@@ -76,4 +133,5 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if ((area === 'sync' && (changes.enabled || changes.mode)) || (area === 'local' && changes.dismissed)) refreshBadge();
+  if (area === 'local' && changes.newsVersion) refreshIcon().catch(e => console.error('[MAA] refreshIcon failed', e));
 });

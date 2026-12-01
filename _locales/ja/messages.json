@@ -469,5 +469,14 @@
   },
   "unreadableReport": {
     "message": "報告"
+  },
+  "newsTitle": {
+    "message": "$1 の新機能"
+  },
+  "newsAll": {
+    "message": "すべて見る"
+  },
+  "newsItems_1_5": {
+    "message": "日本語のインターフェースに対応\n日本語の muse の承認カードにも対応\n設定で日本語に切り替え可能"
   }
 }
