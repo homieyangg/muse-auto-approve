@@ -76,30 +76,39 @@ const AAT = (() => {
     return { patch, change };
   }
 
+  // Whether the row's permission type (its own or its Waiting-list input's) was ever seen on a purchase card. purchased is
+  // the local purchasePolicies list. Covers what per-row history can lose: rows of one approval written by several tabs,
+  // under other keys, or evicted from the log
+  function boughtType(entry, purchased) {
+    const list = purchased instanceof Set ? purchased : new Set(Array.isArray(purchased) ? purchased : []);
+    return [entry.policy, rowInput(entry)?.policy].some(p => !!p && list.has(p));
+  }
+
   // A list with duplicate ids (an imported file, say) can't tie Undo to one rule, so it gets no button. Nor does a row whose
-  // "Any chat" would change no rule
-  function trustable(settings, entry) {
-    if (!eligible(entry) || covered(settings, entry)) return false;
+  // "Any chat" would change no rule, or whose permission type was seen on a purchase card
+  function trustable(settings, entry, purchased = []) {
+    if (!eligible(entry) || covered(settings, entry) || boughtType(entry, purchased)) return false;
     const input = rowInput(entry);
     if (duplicateIds(settings[listOf(input)] || [])) return false;
     return !!planFor(settings, input, scopeOf(input, 'any'), entry.key)?.change;
   }
 
   // Newest first; only the newest entry of each card gets the button
-  function offers(settings, log) {
+  function offers(settings, log, purchased = []) {
+    const bought = new Set(Array.isArray(purchased) ? purchased : []);
     const seen = new Set();
     const out = new Set();
     for (const entry of log) {
       if (seen.has(entry.key)) continue;
       seen.add(entry.key);
-      if (trustable(settings, entry)) out.add(entry);
+      if (trustable(settings, entry, bought)) out.add(entry);
     }
     return out;
   }
 
   // The plan for a pick, or null when the row offers nothing for it
-  function trustPlan(settings, entry, pick) {
-    if (!trustable(settings, entry)) return null;
+  function trustPlan(settings, entry, pick, purchased = []) {
+    if (!trustable(settings, entry, purchased)) return null;
     const input = rowInput(entry);
     const scope = scopeOf(input, pick);
     return scope ? planFor(settings, input, scope, entry.key) : null;
@@ -128,8 +137,8 @@ const AAT = (() => {
 
   // Per shown entry: 'trusted' (undo on the first shown row of the card, while the rule is untouched since the click),
   // 'offer' (open when its scope buttons show) or ''. Purchase rows sharing the card key never show Trusted
-  function rowStates(settings, log, shown, { last = null, openKey = '' } = {}) {
-    const offered = offers(settings, log);
+  function rowStates(settings, log, shown, { last = null, openKey = '', purchased = [] } = {}) {
+    const offered = offers(settings, log, purchased);
     const undoable = !!last && !!undoPatch(settings, last);
     const out = new Map();
     let undoShown = false;
@@ -144,9 +153,9 @@ const AAT = (() => {
   }
 
   // Row controls for the popup and the options page. settings() is the page's current copy, which its onChanged listener
-  // keeps fresh; save is the page's saveSettings, the writer the Waiting list uses. The undo record lives until the next
-  // trust click or the page closes
-  function controls({ t, settings, save, render }) {
+  // keeps fresh; save is the page's saveSettings, the writer the Waiting list uses; purchased() is the page's current local
+  // purchasePolicies. The undo record lives until the next trust click or the page closes
+  function controls({ t, settings, save, render, purchased = () => [] }) {
     let openKey = '';
     let last = null;
     const button = (className, text, onClick) => {
@@ -157,7 +166,7 @@ const AAT = (() => {
       return b;
     };
 
-    const states = (current, log, shown) => rowStates(current, log, shown, { last, openKey });
+    const states = (current, log, shown) => rowStates(current, log, shown, { last, openKey, purchased: purchased() });
 
     function trustButton(entry, open) {
       return button(open ? 'tb on' : 'tb', t('trust'), () => {
@@ -168,7 +177,7 @@ const AAT = (() => {
 
     async function pick(entry, choice) {
       openKey = '';
-      const plan = trustPlan(settings(), entry, choice);
+      const plan = trustPlan(settings(), entry, choice, purchased());
       if (!plan) return render();
       last = plan.change;
       await save(plan.patch);
@@ -211,7 +220,7 @@ const AAT = (() => {
     return { states, trustButton, pickButtons, undoButton };
   }
 
-  return { rowInput, scopeOf, picks, eligible, covered, trustable, offers, trustPlan, undoPatch, rowLabel, rowStates, controls };
+  return { rowInput, scopeOf, picks, eligible, covered, boughtType, trustable, offers, trustPlan, undoPatch, rowLabel, rowStates, controls };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAT;

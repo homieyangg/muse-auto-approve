@@ -1242,3 +1242,237 @@ test('markConflicts: rows of one approval id that disagree are all marked; agree
   const named = AAM.markConflicts([{ ...base, inputChanged: true, conflictsWith: ['y'] }, { ...base, approvalId: 'y' }, { ...base, approvalId: 'z' }]);
   assert.deepEqual(named.map(e => !!e.inputChanged), [true, true, false]);
 });
+
+// Item 330 round C-3: every read that sees a purchase adds the card's permission type to local purchasePolicies, and Trust
+// is never offered for those types, whatever the log rows of the approval lost along the way (Codex round 2 on 116824b)
+
+const boughtTypes = loaded => Array.from(loaded.store.local.purchasePolicies || []);
+// The rows the popup and Settings would offer Trust on, with the current purchasePolicies
+const offeredNow = (loaded, settings = AAM.SETTINGS_DEFAULTS) => {
+  const { log, purchasePolicies = [] } = loaded.store.local;
+  return Array.from(log.filter(e => AAT.offers(settings, log, purchasePolicies).has(e)));
+};
+const scanned = async loaded => { loaded.ctx.scan(); await settle(); };
+const removeCard = el => doc.body.children.splice(doc.body.children.indexOf(el), 1);
+
+test('round 2 #1: a card replaced in place by a purchase that keeps the old approval id offers nothing afterwards', async () => {
+  withHooks();
+  const x = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const loaded = loadContent();
+  await scanned(loaded);
+  assert.equal(offeredNow(loaded).length, 1);
+  x.card.setAttribute('data-maa-approval-id', 'appr-next');
+  x.card.setAttribute('data-maa-purchase', '1');
+  await scanned(loaded);
+  removeCard(x.card);
+  await scanned(loaded);
+  x.card.removeAttribute('data-maa-purchase');
+  doc.body.append(x.card);
+  await scanned(loaded);
+  const log = loaded.store.local.log;
+  // Without the list the newest row (appr-next, read without the purchase this time) would offer
+  assert.equal(AAT.offers(AAM.SETTINGS_DEFAULTS, log).has(log[0]), true);
+  assert.deepEqual(boughtTypes(loaded), [PUBLISH]);
+  assert.deepEqual(offeredNow(loaded), []);
+});
+
+test('round 2 #2: a purchase row reused by another approval\'s allowed row offers nothing when the purchase card returns', async () => {
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH }).card.setAttribute('data-maa-purchase', '1');
+  const a = loadContent();
+  await scanned(a);
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH, id: 'id-b' });
+  const b = loadContent();
+  b.store.local = a.store.local;
+  await scanned(b);
+  vm.runInContext(`allowOnce = ${JSON.stringify([`${PUBLISH}|Chat A`])}`, b.ctx);
+  await scanned(b);
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const c = loadContent();
+  c.store.local = b.store.local;
+  await scanned(c);
+  const log = c.store.local.log;
+  assert.equal(AAT.offers(AAM.SETTINGS_DEFAULTS, log).has(log[0]), true);
+  assert.deepEqual(boughtTypes(c), [PUBLISH]);
+  assert.deepEqual(offeredNow(c), []);
+});
+
+test('round 2 #3: a purchase seen only by the pre-click re-read, under the card\'s new policy, also covers the old policy\'s row', async () => {
+  const hooks = withHooks();
+  const y = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const loaded = loadContent();
+  await scanned(loaded);
+  const settings = vm.runInContext('settings', loaded.ctx);
+  settings.actions = [{ id: 's', on: true, chats: [], title: 'Other', policy: SHARE }];
+  y.card.setAttribute('data-maa-policy', SHARE);
+  let marks = 0;
+  hooks.onMark = el => { if (++marks === 2) el.setAttribute('data-maa-purchase', '1'); };
+  await scanned(loaded);
+  assert.equal(y.buttons[0].clicks, 0);
+  removeCard(y.card);
+  await scanned(loaded);
+  const log = loaded.store.local.log;
+  assert.deepEqual(Array.from(log, e => [e.policy, e.approvalId, e.purchase]), [[PUBLISH, 'appr-test-95', false]]);
+  assert.equal(AAT.offers(AAM.SETTINGS_DEFAULTS, log).has(log[0]), true);
+  // The read's own type, and the type its approval id's rows were logged under
+  assert.deepEqual(boughtTypes(loaded), [SHARE, PUBLISH]);
+  assert.deepEqual(offeredNow(loaded), []);
+});
+
+test('round 2 #4: a collapsed preview that turns into a purchase of another policy, with openBackground off, leaves no offer on its old row', async () => {
+  withHooks();
+  const panel = panelWithPreview({ previewPolicy: true });
+  const loaded = loadContent({ openBackground: false, actions: [{ id: 'rule-q', policy: SHARE, title: 'Other', on: true, chats: [] }] });
+  await scanned(loaded);
+  panel.preview.setAttribute('data-maa-policy', SHARE);
+  panel.preview.setAttribute('data-maa-purchase', '1');
+  await scanned(loaded);
+  assert.deepEqual(boughtTypes(loaded), [SHARE, 'connector.example.post.create']);
+  // Only the unrelated panel card (no purchase) still offers
+  assert.deepEqual(offeredNow(loaded).map(e => e.policy), ['connector.example.other']);
+});
+
+test('round 2 #4 without a purchase (known limitation): the old row offers, and saves its own permission type only', async () => {
+  withHooks();
+  const panel = panelWithPreview({ previewPolicy: true });
+  const loaded = loadContent({ openBackground: false, actions: [{ id: 'rule-q', policy: SHARE, title: 'Other', on: true, chats: [] }] });
+  await scanned(loaded);
+  panel.preview.setAttribute('data-maa-policy', SHARE);
+  await scanned(loaded);
+  assert.deepEqual(boughtTypes(loaded), []);
+  const row = offeredNow(loaded).find(e => e.policy === 'connector.example.post.create');
+  assert.ok(row);
+  permissionOnly(AAT.trustPlan(AAM.SETTINGS_DEFAULTS, row, 'any', []), 'connector.example.post.create', []);
+});
+
+test('round 2 #5: the purchase type outlives the 200-row log, so the same approval offers nothing after its rows are evicted', async () => {
+  withHooks();
+  const first = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  first.card.setAttribute('data-maa-purchase', '1');
+  const one = loadContent();
+  await scanned(one);
+  removeCard(first.card);
+  await scanned(one);
+  withHooks();
+  for (let i = 0; i < AAM.LOG_LIMIT + 10; i++) actionCardEl('Post? This task is from Chat A.', { policy: `connector.other.${i}`, id: `other-${i}` });
+  const bulk = loadContent();
+  bulk.store.local = one.store.local;
+  await scanned(bulk);
+  assert.equal(bulk.store.local.log.length, AAM.LOG_LIMIT);
+  assert.equal(bulk.store.local.log.some(e => e.approvalId === 'appr-test-95'), false);
+  withHooks();
+  actionCardEl('Share document? This task is from Chat A.', { policy: PUBLISH });
+  const revived = loadContent();
+  revived.store.local = bulk.store.local;
+  await scanned(revived);
+  const log = revived.store.local.log;
+  assert.equal(log[0].approvalId, 'appr-test-95');
+  assert.equal(AAT.offers(AAM.SETTINGS_DEFAULTS, log).has(log[0]), true);
+  assert.deepEqual(boughtTypes(revived), [PUBLISH]);
+  assert.equal(offeredNow(revived).includes(log[0]), false);
+  // The unrelated types never seen on a purchase still offer
+  assert.equal(offeredNow(revived).length, AAM.LOG_LIMIT - 1);
+});
+
+test('every read path writes the purchase type: chat and panel scans, a refresh, the pre-click re-read, a preview, and the wording', async () => {
+  const cases = {
+    chatScan: async () => {
+      withHooks();
+      actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH }).card.setAttribute('data-maa-purchase', '1');
+      const loaded = loadContent();
+      await scanned(loaded);
+      return loaded;
+    },
+    panelScan: async () => {
+      withHooks();
+      const { card } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+      card.setAttribute('data-hatch-approval-surface', 'panel');
+      card.setAttribute('data-maa-purchase', '1');
+      const loaded = loadContent();
+      await scanned(loaded);
+      return loaded;
+    },
+    // Waiting first as no purchase, a later read of the same card sees one
+    refresh: async () => {
+      withHooks();
+      const { card } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+      const loaded = loadContent();
+      await scanned(loaded);
+      assert.deepEqual(boughtTypes(loaded), []);
+      card.setAttribute('data-maa-purchase', '1');
+      await scanned(loaded);
+      return loaded;
+    },
+    // Trusted and about to be clicked; the fresh mark right before the click reads a purchase and refuses it
+    refusedClick: async () => {
+      const hooks = withHooks();
+      const { buttons } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+      let marks = 0;
+      hooks.onMark = el => { if (++marks === 2) el.setAttribute('data-maa-purchase', '1'); };
+      const loaded = loadContent({ actions: [{ id: 'r', on: true, chats: [], title: 'Publish draft', policy: PUBLISH }] });
+      await scanned(loaded);
+      assert.equal(buttons[0].clicks, 0);
+      return loaded;
+    },
+    preview: async () => {
+      withHooks();
+      panelWithPreview().preview.setAttribute('data-maa-purchase', '1');
+      const loaded = loadContent();
+      await scanned(loaded);
+      return loaded;
+    },
+    wording: async () => {
+      withHooks();
+      actionCardEl('Buy the premium plan? This task is from Chat A.', { policy: PUBLISH });
+      const loaded = loadContent();
+      await scanned(loaded);
+      return loaded;
+    },
+  };
+  const expected = { preview: ['connector.example.post.create'] };
+  for (const [name, run] of Object.entries(cases)) {
+    const loaded = await run();
+    assert.deepEqual(boughtTypes(loaded), expected[name] || [PUBLISH], name);
+    // Read again on later scans: still one entry
+    await scanned(loaded);
+    await scanned(loaded);
+    assert.deepEqual(boughtTypes(loaded), expected[name] || [PUBLISH], name);
+  }
+});
+
+test('a purchase read with no permission type adds nothing; a read with no purchase adds nothing; entries are never removed', async () => {
+  withHooks();
+  actionCardEl('Publish draft? This task is from Chat A.', { id: '' }).card.setAttribute('data-maa-purchase', '1');
+  const empty = loadContent();
+  await scanned(empty);
+  assert.deepEqual(boughtTypes(empty), []);
+
+  withHooks();
+  const { card } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const loaded = loadContent();
+  loaded.store.local.purchasePolicies = ['connector.example.earlier'];
+  await scanned(loaded);
+  assert.deepEqual(boughtTypes(loaded), ['connector.example.earlier']);
+  card.setAttribute('data-maa-purchase', '1');
+  await scanned(loaded);
+  removeCard(card);
+  await scanned(loaded);
+  vm.runInContext('updateLocal({ log: [] }, () => ({ log: [] }))', loaded.ctx);
+  await settle();
+  assert.deepEqual(boughtTypes(loaded), ['connector.example.earlier', PUBLISH]);
+});
+
+test('click decisions never read purchasePolicies: a trusted card of a listed type is still clicked', async () => {
+  withHooks();
+  const { buttons } = actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
+  const loaded = loadContent({ actions: [{ id: 'r', on: true, chats: [], title: 'Publish draft', policy: PUBLISH }] });
+  loaded.store.local.purchasePolicies = [PUBLISH];
+  await scanned(loaded);
+  assert.equal(buttons[0].clicks, 1);
+  // Only notePurchase (and its comment) names the list
+  const outside = CONTENT.replace(/\/\/ Every read of a card passes here[\s\S]*?\nfunction notePurchase[\s\S]*?\n}\n/, '');
+  assert.notEqual(outside, CONTENT);
+  assert.doesNotMatch(outside, /purchasePolicies/);
+});

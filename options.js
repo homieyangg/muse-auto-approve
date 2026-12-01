@@ -397,7 +397,7 @@ function renderActions(force) {
   $('#action-detail').replaceChildren(...(action ? actionDetail(action) : []));
 }
 
-const trustControls = AAT.controls({ t, settings: () => settings, save: saveSettings, render: () => renderLog() });
+const trustControls = AAT.controls({ t, settings: () => settings, save: saveSettings, render: () => renderLog(), purchased: () => local.purchasePolicies });
 
 function trustCell({ state, undo, open }, entry) {
   if (state === 'offer') return trustControls.trustButton(entry, open);

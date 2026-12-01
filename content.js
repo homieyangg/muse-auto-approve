@@ -62,6 +62,8 @@ const approving = new Map();
 const heldRows = new Set();
 // Log only: keys this tab had waiting or held when the extension was turned off, settled at the next tracking scan
 const untracked = new Set();
+// Purchase reads this tab already wrote down (notePurchase), so a purchase card read every scan is written once
+const notedPurchases = new Set();
 const unreadableSince = new Map();
 let lastUnreadable = { count: 0, at: 0 };
 let lastReviewAt = 0;
@@ -263,7 +265,25 @@ function purchaseState(node, body) {
 function cardOf(node, buttons) {
   const purchase = buttons.muse ? purchaseState(node, buttons.body) : null;
   const attr = name => (buttons.muse && node.getAttribute(name)) || '';
-  return { ...AAM.parseCard(labelOf(buttons.body), buttons.heading, attr(POLICY_ATTR), attr(SITE_ATTR)), purchase, approvalId: attr(ID_ATTR), approvalPolicy: attr(POLICY_ATTR), approvalHost: attr(HOST_ATTR) };
+  return notePurchase({ ...AAM.parseCard(labelOf(buttons.body), buttons.heading, attr(POLICY_ATTR), attr(SITE_ATTR)), purchase, approvalId: attr(ID_ATTR), approvalPolicy: attr(POLICY_ATTR), approvalHost: attr(HOST_ATTR) });
+}
+
+// Every read of a card passes here (cardOf and panel previews). A read that sees a purchase adds the card's permission
+// type to purchasePolicies, with those of the log rows of its approval id (read under another key earlier, say); Trust on
+// activity rows is never offered for those types. Click decisions don't read the list. Returns the card
+function notePurchase(card) {
+  if (card.purchase !== true && !AAM.isPurchase(card)) return card;
+  const id = card.approvalId || '';
+  const policies = [card.policy, card.approvalPolicy].filter(Boolean);
+  const noted = `${id}|${policies.join(' ')}`;
+  if (notedPurchases.has(noted)) return card;
+  notedPurchases.add(noted);
+  updateLocal({ purchasePolicies: [], log: [] }, data => {
+    const ofApproval = id ? data.log.filter(e => e.approvalId === id).flatMap(e => [e.policy, e.waitingInput?.policy]) : [];
+    const next = AAM.addPurchasePolicies(data.purchasePolicies, [...policies, ...ofApproval]);
+    return next === data.purchasePolicies ? {} : { purchasePolicies: next };
+  });
+  return card;
 }
 
 function pendingItem(card, key) {
@@ -387,7 +407,7 @@ function reviewPreviews(previews, now, waiting, canExpand, trustedKeys) {
   for (const preview of previews) {
     const purchase = purchaseState(preview, preview);
     const policy = preview.getAttribute(POLICY_ATTR) || '';
-    const card = { ...AAM.parseCard(labelOf(preview), '', policy, preview.getAttribute(SITE_ATTR) || ''), purchase, approvalId: preview.getAttribute(ID_ATTR) || '', approvalPolicy: policy, approvalHost: preview.getAttribute(HOST_ATTR) || '' };
+    const card = notePurchase({ ...AAM.parseCard(labelOf(preview), '', policy, preview.getAttribute(SITE_ATTR) || ''), purchase, approvalId: preview.getAttribute(ID_ATTR) || '', approvalPolicy: policy, approvalHost: preview.getAttribute(HOST_ATTR) || '' });
     const key = AAM.cardKey(card);
     if (!AAG.canAutoApprove(settings, card, onceAllowed(key))) {
       addWaiting(waiting, pendingItem(card, key), true);

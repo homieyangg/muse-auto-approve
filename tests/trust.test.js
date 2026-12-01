@@ -116,13 +116,13 @@ const walk = el => [el, ...(el.children || []).flatMap(c => (typeof c === 'objec
 const buttonsIn = (el, text) => walk(el).filter(e => e.tag === 'button' && e.textContent === text);
 
 // Loads a page (popup.js or options.js) with the given sources; sync.set calls are recorded and fire onChanged, as Chrome does
-function pageEnv({ page = 'popup.js', sources = null, sync = {}, log = [], messages = EN } = {}) {
+function pageEnv({ page = 'popup.js', sources = null, sync = {}, log = [], local = {}, messages = EN } = {}) {
   const elements = new Map();
   const $ = sel => {
     if (!elements.has(sel)) elements.set(sel, fakeElement());
     return elements.get(sel);
   };
-  const store = { sync: { ...structuredClone(AAM.SETTINGS_DEFAULTS), ...structuredClone(sync) }, local: { ...structuredClone(AAM.LOCAL_DEFAULTS), log: structuredClone(log) }, session: { pendingByTab: {} } };
+  const store = { sync: { ...structuredClone(AAM.SETTINGS_DEFAULTS), ...structuredClone(sync) }, local: { ...structuredClone(AAM.LOCAL_DEFAULTS), ...structuredClone(local), log: structuredClone(log) }, session: { pendingByTab: {} } };
   const writes = [];
   const changed = [];
   const area = name => ({
@@ -713,4 +713,100 @@ test('Skip in the popup applies the per-approval conflict check to the log it wr
   await flush();
   assert.deepEqual(env.store.local.log.map(e => [e.result, e.inputChanged]), [['skipped', true], ['handled', true]]);
   assert.equal(AAT.offers(settingsWith(), env.store.local.log).size, 0);
+});
+
+// Permission types ever seen on a purchase card (local purchasePolicies, written by content.js) never offer Trust
+
+test('a row whose permission type is in purchasePolicies offers nothing, for every kind, by the row\'s or its input\'s policy', () => {
+  for (const kind of KINDS) {
+    const { row } = card(kind, 'Chat A');
+    const settings = settingsWith();
+    assert.equal(AAT.offers(settings, [row], []).has(row), true, kind);
+    assert.equal(AAT.offers(settings, [row], [row.policy]).has(row), false, kind);
+    assert.equal(AAT.trustPlan(settings, row, 'any', [row.policy]), null, kind);
+    assert.equal(AAT.trustPlan(settings, row, 'only', [row.policy]), null, kind);
+    if (kind !== 'website') {
+      // The frozen input's policy alone is enough (a row whose logged policy differs offers nothing anyway)
+      assert.equal(AAT.boughtType({ ...row, policy: 'connector.example.other' }, [row.waitingInput.policy]), true, kind);
+    }
+  }
+  // A website row's input has no policy; its logged one is checked, and a row without one is never filtered
+  const { row: site } = card('website', 'Chat A');
+  assert.equal(site.waitingInput.policy, '');
+  assert.equal(AAT.offers(settingsWith(), [{ ...site, policy: '' }], [SITE, '']).size, 1);
+});
+
+test('a row whose permission type was never seen on a purchase offers and saves exactly what it did without the list', () => {
+  for (const kind of KINDS) {
+    for (const [name, start] of Object.entries(START)) {
+      const { row } = card(kind, 'Chat A');
+      const settings = settingsWith(start);
+      const others = ['connector.example.other', 'connector.gmail.users.messages.send'];
+      assert.equal(AAT.offers(settings, [row], others).has(row), AAT.offers(settings, [row]).has(row), `${kind} ${name}`);
+      for (const pick of ['any', 'only']) {
+        const plan = AAT.trustPlan(settings, row, pick, others);
+        const before = AAT.trustPlan(settings, row, pick);
+        assert.deepEqual(plan && normalize(plan.patch, start), before && normalize(before.patch, start), `${kind} ${name} ${pick}`);
+      }
+    }
+  }
+});
+
+test('the popup and Settings show no Trust button for a purchase permission type, and react when the list changes', async () => {
+  for (const page of ['popup.js', 'options.js']) {
+    for (const kind of KINDS) {
+      const { row } = card(kind, 'Chat A');
+      const listed = pageEnv({ page, log: [row], local: { purchasePolicies: ['connector.example.other', row.policy] } });
+      await flush();
+      assert.equal(buttonsIn(listed.rows(), 'Trust').length, 0, `${page} ${kind}`);
+
+      const env = pageEnv({ page, log: [row], local: { purchasePolicies: ['connector.example.other'] } });
+      await flush();
+      await buttonsIn(env.rows(), 'Trust')[0].click();
+      assert.equal(buttonsIn(env.rows(), 'Any chat').length, 1, `${page} ${kind}`);
+      // A tab sees a purchase of this type while the scope buttons are open: the row's buttons go, and a click on a
+      // scope button still held from before writes nothing
+      const [any] = buttonsIn(env.rows(), 'Any chat');
+      await env.ctx.chrome.storage.local.set({ purchasePolicies: ['connector.example.other', row.policy] });
+      await flush();
+      assert.equal(buttonsIn(env.rows(), 'Trust').length, 0, `${page} ${kind}`);
+      assert.equal(buttonsIn(env.rows(), 'Any chat').length, 0, `${page} ${kind}`);
+      await any.click();
+      await flush();
+      assert.equal(env.writes.length, 0, `${page} ${kind}`);
+    }
+  }
+});
+
+test('Undo after a Trust click still works when the permission type turns up on a purchase card afterwards', async () => {
+  const { row } = card('action', 'Chat A');
+  const env = pageEnv({ log: [row] });
+  await flush();
+  await activityClick(env, row, 'any');
+  assert.equal(env.writes.length, 1);
+  await env.ctx.chrome.storage.local.set({ purchasePolicies: [row.policy] });
+  await flush();
+  const [undo] = buttonsIn(env.rows(), 'Undo');
+  assert.ok(undo);
+  await undo.click();
+  await flush();
+  assert.deepEqual(env.settings().actions, []);
+});
+
+test('addPurchasePolicies keeps each permission type once, in first-seen order, and drops the oldest only past the cap', () => {
+  const list = ['a', 'b'];
+  assert.equal(AAM.addPurchasePolicies(list, ['a', '', null, 3, 'b']), list);
+  assert.deepEqual(AAM.addPurchasePolicies(list, ['c', 'a', 'c', 'd']), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(AAM.addPurchasePolicies(undefined, ['a']), ['a']);
+  assert.deepEqual(AAM.LOCAL_DEFAULTS.purchasePolicies, []);
+  const cap = AAM.PURCHASE_POLICY_LIMIT;
+  assert.ok(cap >= 500);
+  const full = Array.from({ length: cap - 1 }, (_, i) => `p${i}`);
+  const atCap = AAM.addPurchasePolicies(full, ['last']);
+  assert.equal(atCap.length, cap);
+  assert.equal(atCap[0], 'p0');
+  const past = AAM.addPurchasePolicies(atCap, ['x', 'y']);
+  assert.equal(past.length, cap);
+  assert.deepEqual(past.slice(0, 2), ['p2', 'p3']);
+  assert.deepEqual(past.slice(-3), ['last', 'x', 'y']);
 });
