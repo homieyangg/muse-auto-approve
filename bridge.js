@@ -212,6 +212,33 @@
     return { state: anomalous ? 'anomalous' : 'clean', missing: anomalous, marks };
   }
 
+  // Every approval a fiber's props hold, in no particular order, for the gate's reads only: approvalsInProps returns the
+  // first prop it meets, so a fiber holding two approvals would read differently by prop order. null when there is none
+  function allApprovalsInProps(fiber) {
+    const props = fiber?.memoizedProps;
+    if (!props || typeof props !== 'object') return null;
+    const found = [];
+    for (const v of Object.values(props)) {
+      if (isApproval(v)) found.push(v);
+      else if (Array.isArray(v) && v.length && v.every(isApproval)) found.push(...v);
+    }
+    return found.length ? [...new Set(found)] : null;
+  }
+
+  // approvalsOfFiber for the gate: every approval on the first fiber up that holds any
+  function gateApprovalsOfFiber(start, walk = newWalk()) {
+    let f = currentOf(start, walk);
+    if (!f) return null;
+    for (let i = 0; i < MAX_UP; i++) {
+      const approvals = allApprovalsInProps(f);
+      if (approvals) return approvals;
+      if (!f.return) return [];
+      f = currentOf(f.return, walk);
+      if (!f) return null;
+    }
+    return [];
+  }
+
   // One walk up from a panel button or menu item: the first React key on the way, whatever it says, and every approval prop
   // met up to and including the fiber that holds it. The walk stops at the first approval. undefined: not current
   function panelPath(start, walk) {
@@ -219,7 +246,7 @@
     if (!f) return undefined;
     const met = [];
     for (let i = 0; i < KEY_UP; i++) {
-      const approvals = approvalsInProps(f);
+      const approvals = allApprovalsInProps(f);
       if (approvals) met.push(...approvals);
       if (typeof f.key === 'string') return { key: f.key, met };
       if (approvals || !f.return) return { key: null, met };
@@ -268,19 +295,19 @@
   }
 
   // The panel copy of one approval, read in one pass like optionMarks. Sources are the card's approval, the approvals met by
-  // every button, menu trigger and open menu item (the nearest one, and any on the way to its key), and the pending entry;
-  // each must give the same derivable layout, and `[]`, `{}` or a different layout from any of them vetoes the card. 'clean'
-  // needs card-side data, exactly one keyless primary under this approval, at least one compact deny key of this approval
-  // mapping to a deny option, keyless menu triggers under this approval, no other key, and every open menu item keyed to
-  // this approval with no other approval on its way. Then the primary takes the layout's primary mark, keyed denies theirs,
-  // and each menu item the option its key names. Anything else is 'anomalous' with no marks; no source with data is ''
-  // (the gate takes it as unread)
+  // every button, menu trigger and open menu item (all on the nearest fiber that holds any, and any on the way to its key),
+  // and the pending entry; each must give the same derivable layout, and `[]`, `{}` or a different layout from any of them
+  // vetoes the card. 'clean' needs card-side data, exactly one keyless primary under this approval, at least one compact
+  // deny key of this approval mapping to a deny option, keyless menu triggers under this approval, no other key, and every
+  // open menu item keyed to this approval with no other approval on its way. Then the primary takes the layout's primary
+  // mark, keyed denies theirs, and each menu item the option its key names. Anything else is 'anomalous' with no marks; no
+  // source with data is '' (the gate takes it as unread)
   function panelMarks(approval, buttons, items, walk = newWalk(), pendingById = () => null, triggers = []) {
     const id = approval?.approvalId;
     const none = { state: '', missing: true, marks: buttons.map(() => null), itemMarks: items.map(() => null) };
     const readOf = ({ fiber }) => {
       const path = panelPath(fiber, walk);
-      const nearest = path ? approvalsOfFiber(fiber, walk) : null;
+      const nearest = path ? gateApprovalsOfFiber(fiber, walk) : null;
       return { key: path?.key, own: nearest ? [...new Set([...path.met, ...nearest])] : null };
     };
     const reads = buttons.map(readOf);
@@ -443,7 +470,8 @@
     const items = menuItemsOf(triggers);
     for (const node of [el, ...triggers, ...buttons, ...items]) clearGate(node);
     if (!onPanelCard(el)) return false;
-    const approvals = approvalsOfFiber(fiberOf(el), walk);
+    // Two approvals on the card (even two copies of one id) leave it without an id or state: unread
+    const approvals = gateApprovalsOfFiber(fiberOf(el), walk);
     const one = approvals?.length === 1 ? approvals[0] : null;
     if (one) {
       const read = b => ({ fiber: fiberOf(b), primary: b.getAttribute(PRIMARY_ATTR) === 'true' });

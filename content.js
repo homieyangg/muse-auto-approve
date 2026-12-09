@@ -533,6 +533,7 @@ function commitVeto(key, onceOnly, evidence, held, reads) {
 // Returns null when nothing was clicked
 async function clickAllow(node, buttons, preferAlways, allowed) {
   const { always, once, menu, data } = buttons;
+  AAC.begin(menu);
   if (!allowed()) return null;
   // Menu items are not read from approval data, so a card read from data never opens the menu
   const item = preferAlways && !always && once && menu && !data && isClickable(menu) ? await openAlwaysItem(menu) : null;
@@ -551,6 +552,7 @@ async function clickAllow(node, buttons, preferAlways, allowed) {
 
 // Radix 選單要 pointerdown 才會打開，選項渲染在卡片外，從 aria-controls 找；找不到一律允許就關掉選單
 async function openAlwaysItem(menu) {
+  AAC.noteOpen(menu);
   if (menu.getAttribute('aria-expanded') !== 'true') {
     menu.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
   }

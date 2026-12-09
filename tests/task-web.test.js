@@ -113,11 +113,12 @@ function loadContent(sync, sources, local = {}) {
   const store = { sync: { ...AAM.SETTINGS_DEFAULTS, ...sync }, local: { allowOnce: [], log: [], dismissed: [], approvals: 0, ...local } };
   const area = name => ({
     get(defaults, cb) {
-      const out = { ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) };
+      const out = defaults === null ? { ...store[name] } : { ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) };
       if (cb) cb(out);
       return Promise.resolve(out);
     },
     set(values) { Object.assign(store[name], values); return Promise.resolve(); },
+    remove(keys) { for (const k of [keys].flat()) delete store[name][k]; return Promise.resolve(); },
   });
   const chrome = {
     runtime: { id: 'test', sendMessage(msg) { reports.push(msg); return Promise.resolve(); } },

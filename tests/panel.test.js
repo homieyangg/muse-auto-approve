@@ -27,7 +27,7 @@ const PRIMARY = { 'panel:primary': 1 };
 
 async function runSteps(version, fixture, extra = {}) {
   const clock = { now: 1e12 };
-  const r = await run(version, fixture.build, fixture.sync, { ...fixture.opts, ...extra, clock });
+  const r = await run(version, fx => fixture.build(fx, clock), fixture.sync, { ...fixture.opts, ...extra, clock });
   for (const step of fixture.steps || []) {
     r.env.ctx.refill();
     if (step === 'scan') r.env.ctx.scan();
@@ -311,6 +311,22 @@ test('the gate read of the recorded panel shape, and 1.6.0\'s attributes left as
   assert.equal(el.getAttribute('data-maa-gate-marked'), null);
 });
 
+test('the gate read takes every approval prop on a fiber whatever their order, while 1.6.0\'s attributes keep its first-prop read', () => {
+  for (const otherFirst of [false, true]) {
+    H.makeDocument();
+    const fx = H.fixture();
+    const a = approval({ id: ID, options: [ONCE, SITE_ALWAYS, DENY] });
+    const b = approval({ id: OTHER, options: [ONCE, SITE_ALWAYS, DENY] });
+    const { el } = panelCopy(fx, UPLOAD_CARD, a, { props: otherFirst ? { other: b, approval: a } : { approval: a, other: b } });
+    const { bridge } = VERSIONS.HEAD;
+    bridge.markItem(el, undefined, () => a);
+    assert.equal(el.getAttribute('data-maa-approval-id'), otherFirst ? OTHER : ID);
+    el.setAttribute('data-maa-gate-request', 't');
+    assert.equal(bridge.answerGate(el, undefined, () => a), true);
+    assert.deepEqual(['data-maa-gate-id', 'data-maa-gate-state', 'data-maa-gate-marked'].map(n => el.getAttribute(n)), [null, null, 't'], `other first: ${otherFirst}`);
+  }
+});
+
 // --- Regression fixtures: the review rounds' repro scripts (repro-27, repro-27-r2) ---
 
 const removePanel = r => r.doc.querySelector('[data-hatch-approval-surface="panel"]').closest('section').remove();
@@ -370,17 +386,17 @@ const REPROS = [
     a.serverPresentation.decisionOptions = null;
     return { pending: [] };
   }, sync: ALWAYS_ON },
-  { name: 'two approval props on item', build: fx => {
-    const a = UPLOAD_CARD.approval(ID);
+  ...[false, true].map(otherFirst => ({ name: `two approval props on item${otherFirst ? ', the other first' : ''}`, build: fx => {
+    const a = UPLOAD_CARD.approval(ID), b = UPLOAD_CARD.approval(OTHER);
     const { trigger } = panelCopy(fx, UPLOAD_CARD, a);
     doc().addEventListener('pointerdown', e => {
       if (e.target !== trigger) return;
       let f = doc().querySelector('[role="menuitem"]').__reactFiber$test;
       while (!f.key) f = f.return;
-      Object.assign(f.memoizedProps, { approval: a, otherApproval: UPLOAD_CARD.approval(OTHER) });
+      Object.assign(f.memoizedProps, otherFirst ? { otherApproval: b, approval: a } : { approval: a, otherApproval: b });
     });
-    return { pending: [a] };
-  }, sync: ALWAYS_ON },
+    return { pending: [a, b] };
+  }, sync: ALWAYS_ON })),
   { name: 'non-native menu trigger foreign source', build: fx => {
     const a = UPLOAD_CARD.approval(ID);
     const { trigger } = panelCopy(fx, UPLOAD_CARD, a);
@@ -414,7 +430,9 @@ const REPRO_EXPECTED = {
   'panel with combined chat copy': null,
   // The item is this approval's own always option, as v1.6.0 reads it: same element, same decision
   'only portal item has options': { 'item:一律允許上傳到此網站': 1 },
-  'two approval props on item': { 'item:一律允許上傳到此網站': 1 },
+  // repro-27-r3/controls.cjs: an item fiber holding two approvals is vetoed whatever the prop order
+  'two approval props on item': NONE,
+  'two approval props on item, the other first': NONE,
   'non-native menu trigger foreign source': NONE,
 };
 
@@ -429,16 +447,134 @@ test('a vetoed approval is not clicked through its other copy once 1.6.0\'s 5 s 
   const fixture = { name: 'sticky', build: REPROS.find(r => r.name === 'panel closes with chat copy').build, sync: { ...TRUSTING, preferAlways: false }, steps: [{ do: removePanel }, { advance: 5100 }, 'scan'] };
   const { before } = await versus(fixture, NONE);
   assert.deepEqual(before.clicks, { 'panel:primary': 1, 'chat:allow_once0': 1 });
-  // A card left unread (not a disagreement) is not sticky: its chat copy is clicked as on v1.6.0
+  // A card left unread is sticky too
   const unread = { ...fixture, opts: { onMark: (_el, kind) => (kind === 'gate' ? false : undefined) }, build: fx => { const a = UPLOAD_CARD.approval(ID); panelCopy(fx, UPLOAD_CARD, a); chatCopy(fx, UPLOAD_CARD, a); return { pending: [a] }; } };
-  const r = await versus(unread, { 'chat:allow_once0': 1 });
+  const r = await versus(unread, NONE);
   assert.deepEqual(r.before.clicks, { 'panel:primary': 1, 'chat:allow_once0': 1 });
 });
 
-test('a vetoed panel card spends the "just this once" grant, in storage too, and blocks its batch', skip, async () => {
-  const { before, after } = await versus(REPROS.find(r => r.name === 'once-two-approvals'), NONE);
-  assert.deepEqual(after.store.local.allowOnce, before.store.local.allowOnce);
-  assert.deepEqual(after.store.local.allowOnce, []);
+// --- Regression fixtures: repro-27-r3/review.cjs ---
+
+// A panel batch [A, B] (vetoed: a batch item), or a single panel card the gate cannot read, plus a chat copy of A. When the
+// page accepts a click on the panel, as muse would, A leaves the pending list and its chat copy goes. The panel then closes
+// and 1.6.0's 5 s hold on A runs out
+function lifecycle(batch, accept) {
+  return {
+    name: `lifecycle, ${batch ? 'batch [A, B]' : 'unread single card'}, page ${accept ? 'accepts' : 'ignores'} the panel click`,
+    build: fx => {
+      const a = UPLOAD_CARD.approval(ID);
+      const panel = batch ? panelBatch(fx, { ids: [ID, OTHER] }) : panelCopy(fx, UPLOAD_CARD, a);
+      const pending = batch ? panel.pending : [a];
+      const chat = chatCopy(fx, UPLOAD_CARD, pending[0]);
+      const section = (panel.card || panel.el).closest('section');
+      const clicked = fx.clicked;
+      fx.clicked = el => {
+        clicked(el);
+        if (!accept || !section.contains(el)) return;
+        chat.remove();
+        pending.splice(0, 1);
+        if (batch) el.closest('[role="button"]').remove();
+        else section.remove();
+      };
+      return { pending, section };
+    },
+    sync: { mode: 'all', includeActions: true, preferAlways: false },
+    opts: batch ? {} : { onMark: (_el, kind) => (kind === 'gate' ? false : undefined) },
+    steps: [{ do: r => r.built.section.remove() }, { advance: 4999 }, 'scan', { advance: 2 }, 'scan'],
+  };
+}
+
+test('repro-27-r3: a vetoed approval is not clicked on another surface after the panel closes and 5 s pass', skip, async () => {
+  for (const batch of [true, false]) {
+    for (const accept of [true, false]) {
+      const { before } = await versus(lifecycle(batch, accept), NONE);
+      assert.deepEqual(before.decisions, accept ? { [`${ID}#0`]: 1 } : { [`${ID}#0`]: 2 });
+    }
+  }
+});
+
+test('repro-27-r3: Allow once after a foreign list is vetoed however long the menu took to close', skip, async () => {
+  for (const pause of [0, 2000, 2001, 10000]) {
+    const fixture = {
+      name: `snapshot, ${pause} ms`,
+      build: (fx, clock) => {
+        const a = UPLOAD_CARD.approval(ID);
+        panelCopy(fx, UPLOAD_CARD, a, { items: [{ key: `${OTHER}-compact-allow-0-allow_always`, label: 'Other option' }] });
+        $().addEventListener('keydown', e => { if (e.key === 'Escape') clock.now += pause; });
+        return { pending: [a] };
+      },
+      sync: ALWAYS_ON,
+    };
+    const { before } = await versus(fixture, NONE);
+    // Past 5 s of menu time 1.6.0's next scan clicks again
+    assert.deepEqual(Object.keys(before.clicks), ['panel:primary']);
+  }
+});
+
+// --- Regression fixtures: repro-27-r3/controls.cjs, and the hold across a reload and another tab ---
+
+test('repro-27-r3: one key, A on the panel and a purchase B on chat, reload: the grant is spent and B never decided', skip, async () => {
+  const out = {};
+  for (const version of ['v1.6.0', 'HEAD']) {
+    const clock = { now: 1e12 };
+    const r = await run(version, fx => {
+      const a = UPLOAD_CARD.approval(ID);
+      const b = approval({ id: OTHER, options: [ONCE, SITE_ALWAYS, DENY], extra: { paymentProvider: 'stripe' } });
+      const panel = panelCopy(fx, UPLOAD_CARD, a, { denyKeys: [null] });
+      return { pending: [a, b], panel, b };
+    }, { preferAlways: false }, { clock, local: { allowOnce: [ONCE_KEY] } });
+    r.built.panel.el.closest('section').remove();
+    chatCopy(r.fx, UPLOAD_CARD, r.built.b);
+    H.markPage(VERSIONS[version].bridge, r.doc, r.built.pending);
+    clock.now += 5100;
+    r.env.unload();
+    const env = H.loadContent(VERSIONS[version].sources, { doc: r.doc, store: r.store, clock });
+    for (let i = 0; i < 2; i++) { env.ctx.scan(); await settle(); }
+    assert.deepEqual(r.store.local.allowOnce, [], version);
+    assert.ok(!Object.keys(r.fx.decisions()).some(d => d.startsWith(`${OTHER}#`)), version);
+    out[version] = r.fx.decisions();
+  }
+  assert.deepEqual(out, { 'v1.6.0': { [`${ID}#0`]: 1 }, HEAD: {} });
+});
+
+// The lifecycle batch (the page ignoring clicks), the tab reloaded, then 1.6.0's 5 s hold runs out
+async function afterReload(version) {
+  const clock = { now: 1e12 };
+  const fixture = lifecycle(true, false);
+  const r = await run(version, fx => fixture.build(fx, clock), fixture.sync, { clock });
+  r.env.unload();
+  const env = H.loadContent(VERSIONS[version].sources, { doc: r.doc, store: r.store, clock });
+  clock.now += 5100;
+  env.ctx.scan();
+  await settle();
+  return { decisions: r.fx.decisions(), store: r.store };
+}
+
+test('a vetoed approval stays held after a reload', skip, async () => {
+  const before = await afterReload('v1.6.0');
+  const after = await afterReload('HEAD');
+  assert.deepEqual(before.decisions, { [`${ID}#0`]: 2 });
+  assert.deepEqual(after.decisions, {});
+  // One storage key per vetoed approval id: B, waiting behind A in the batch, was never vetoed
+  assert.deepEqual(Object.keys(after.store.local).filter(k => k.startsWith('gateVetoed:')), [`gateVetoed:${ID}`]);
+});
+
+test('a vetoed approval is held in another tab on the same storage, and only that approval', skip, async () => {
+  const clock = { now: 1e12 };
+  const fixture = lifecycle(true, false);
+  const first = await run('HEAD', fx => fixture.build(fx, clock), fixture.sync, { clock });
+  assert.deepEqual(first.fx.decisions(), {});
+  // A second tab showing chat copies of A and of C, another approval with the same card
+  H.makeDocument();
+  const fx = H.fixture();
+  const a = first.built.pending[0];
+  const c = UPLOAD_CARD.approval('appr-test-panel-4');
+  chatCopy(fx, UPLOAD_CARD, a);
+  chatCopy(fx, UPLOAD_CARD, c);
+  H.installBridge(VERSIONS.HEAD.bridge, [a, c]);
+  const env = H.loadContent(VERSIONS.HEAD.sources, { store: first.store, clock });
+  for (let i = 0; i < 2; i++) { env.ctx.scan(); await settle(); }
+  assert.deepEqual(fx.decisions(), { 'appr-test-panel-4#0': 1 });
 });
 
 // --- Gate-off identity: with the gate let through, HEAD is v1.6.0 ---
@@ -463,7 +599,8 @@ test('the real gate never changes what content.js decides: its intents are v1.6.
   for (const fixture of ALL_FIXTURES()) {
     const before = await runSteps('v1.6.0', fixture);
     const after = await runSteps('HEAD, gate traced', fixture);
-    assert.deepEqual(after.trace.map(t => t.label), before.trace.map(t => t.label), fixture.name);
+    const intent = t => [t.label, t.decision];
+    assert.deepEqual(after.trace.map(intent), before.trace.map(intent), fixture.name);
     assert.deepEqual(after.store.allowOnceWrites, before.store.allowOnceWrites, fixture.name);
   }
 });

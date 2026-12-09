@@ -120,6 +120,7 @@ function loadContent(sync = {}, sources = null) {
       return Promise.resolve(out);
     },
     set(values) { Object.assign(store[name], values); return Promise.resolve(); },
+    remove(keys) { for (const k of [keys].flat()) delete store[name][k]; return Promise.resolve(); },
   });
   const chrome = {
     runtime: { id: 'test', sendMessage(msg) { reports.push(msg); return Promise.resolve(); } },
@@ -372,7 +373,7 @@ test('a panel card the gate cannot read clicks nothing and is otherwise accounte
     return { clicks: [primary.clicks, deny.clicks, item.clicks], pending: pending() };
   };
   const main = mainSources();
-  const passing = [read('shared.js'), read('guard.js'), 'const AAC = { allows: () => true, noteList() {} };', CONTENT];
+  const passing = [read('shared.js'), read('guard.js'), 'const AAC = { allows: () => true, begin() {}, noteOpen() {}, noteList() {} };', CONTENT];
   for (const [name, spec] of Object.entries(fixtures)) {
     for (const [mode, sync] of Object.entries(settings)) {
       const expected = await run(spec, sync, main);

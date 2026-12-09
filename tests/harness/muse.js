@@ -107,7 +107,7 @@ function makeDocument() {
     querySelectorAll: sel => html.querySelectorAll(sel),
     querySelector: sel => html.querySelector(sel),
     getElementById: id => html.descendants().find(e => e.getAttribute('id') === id) || null,
-    onClick(el) { this.trace.push({ label: this.fx?.labelOf(el) || '?', vetoed: false }); this.fx?.clicked(el); },
+    onClick(el) { this.trace.push({ label: this.fx?.labelOf(el) || '?', decision: this.fx?.decisionOf(el) || '?', vetoed: false }); this.fx?.clicked(el); },
   };
   html.doc = doc;
   state.doc = doc;
@@ -317,9 +317,11 @@ function previewRow(fx, card, a) {
 // Radix does), and the pending list. It belongs to the current page
 function fixture() {
   const doc = $();
-  const fx = { seq: 0, tracked: [], labels: new Map(), menus: new Map(), opened: 0 };
-  fx.track = (label, el, decision = label) => { fx.tracked.push([label, el, decision]); fx.labels.set(el, label); };
+  const fx = { seq: 0, tracked: [], labels: new Map(), decisionOfEl: new Map(), menus: new Map(), opened: 0 };
+  fx.track = (label, el, decision = label) => { fx.tracked.push([label, el, decision]); fx.labels.set(el, label); fx.decisionOfEl.set(el, decision); };
   fx.labelOf = el => fx.labels.get(el);
+  // The approval id and option index an element stands for
+  fx.decisionOf = el => fx.decisionOfEl.get(el);
   const close = () => {
     for (const [trigger, menu] of fx.menus) {
       // linger: the list outlives the scan, as a close animation would
@@ -420,6 +422,16 @@ function makeStore(sync = {}, local = {}) {
       setImmediate(() => { for (const { fn } of store.listeners) fn(changes, name); });
       return Promise.resolve();
     },
+    remove(keys) {
+      const changes = {};
+      for (const k of [keys].flat()) {
+        if (!(k in store[name])) continue;
+        changes[k] = { oldValue: store[name][k] };
+        delete store[name][k];
+      }
+      setImmediate(() => { for (const { fn } of store.listeners) fn(changes, name); });
+      return Promise.resolve();
+    },
   });
   return store;
 }
@@ -472,6 +484,8 @@ const ORACLE_GATE = `const AAC = {
     if (!ok && item) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     return ok;
   },
+  begin() {},
+  noteOpen() {},
   noteList() {},
 };`;
 
@@ -486,6 +500,9 @@ const TRACED_GATE = `${read('gate.js')}
   };
 }`;
 
+// A gate that lets every click through
+const PASSING_GATE = 'const AAC = { allows: () => true, begin() {}, noteOpen() {}, noteList() {} };';
+
 function sourcesWithGate(gate) {
   return ['shared.js', 'guard.js'].map(read).concat(gate, read('content.js'));
 }
@@ -493,13 +510,13 @@ function sourcesWithGate(gate) {
 const VERSIONS = {
   'v1.6.0': V160_ALL && { sources: V160_ALL.slice(0, 3), bridge: bridgeOf(V160_ALL[3]) },
   HEAD: { sources: HEAD_SOURCES, bridge: HEAD_BRIDGE },
-  'HEAD, gate passing': { sources: sourcesWithGate('const AAC = { allows: () => true, noteList() {} };'), bridge: HEAD_BRIDGE },
+  'HEAD, gate passing': { sources: sourcesWithGate(PASSING_GATE), bridge: HEAD_BRIDGE },
   'HEAD, gate traced': { sources: sourcesWithGate(TRACED_GATE), bridge: HEAD_BRIDGE },
 };
 
 // Records vetoed intents into the page's trace, in order with the clicks
 function traceVetoes(doc) {
-  doc.addEventListener('__veto', e => { doc.trace.push({ label: doc.fx?.labelOf(e.target) || '?', vetoed: true }); });
+  doc.addEventListener('__veto', e => { doc.trace.push({ label: doc.fx?.labelOf(e.target) || '?', decision: doc.fx?.decisionOf(e.target) || '?', vetoed: true }); });
 }
 
 // Builds the page, runs scans and returns what was clicked
@@ -526,5 +543,5 @@ module.exports = {
   AAM, ROOT, read, show, El, state, $, makeDocument, on, link, addChild, fiberRoot, buttonFibers, itemFibers,
   CHAT, UPLOAD, opt, ONCE, SITE_ALWAYS, DOMAIN_ALWAYS, BROAD_ALWAYS, DENY, approval, CARDS, cardText, CARD_ATTRS,
   chatCopy, panelCopy, panelBatch, previewRow, fixture, bridgeOf, quiet, markPage, installBridge, makeStore, loadContent,
-  settle, V160_ALL, VERSIONS, ORACLE_GATE, sourcesWithGate, traceVetoes, run, describeClicks, subset,
+  settle, V160_ALL, VERSIONS, ORACLE_GATE, PASSING_GATE, sourcesWithGate, traceVetoes, run, describeClicks, subset,
 };
