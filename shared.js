@@ -102,12 +102,19 @@ const AAM = (() => {
     return { always, once, data: true, state: state || 'unread', panel: { always: text?.always || null, once: text?.once || null } };
   }
 
+  // The button 1.6.0 would click for the setting: on the panel its text pick, elsewhere the same as clickTarget
+  function legacyTarget(buttons, preferAlways) {
+    if (!buttons?.panel) return clickTarget(buttons, preferAlways);
+    const { always, once } = buttons.panel;
+    return preferAlways ? always || once : once || always;
+  }
+
   // The button to click for the setting. Once data has been read, "once" never falls back to an always button. On the panel
   // it is 1.6.0's target, only when confirmed in that role
   function clickTarget(buttons, preferAlways) {
     if (!buttons) return null;
     if (buttons.panel) {
-      const target = preferAlways ? buttons.panel.always || buttons.panel.once : buttons.panel.once || buttons.panel.always;
+      const target = legacyTarget(buttons, preferAlways);
       return target && (target === buttons.once || (preferAlways && target === buttons.always)) ? target : null;
     }
     if (preferAlways) return buttons.always || buttons.once;
@@ -382,7 +389,7 @@ const AAM = (() => {
     return cur[0] !== prev[0] || cur[1] !== prev[1];
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, pickPanelButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, pickPanelButtons, takesTextRules, clickTarget, legacyTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;

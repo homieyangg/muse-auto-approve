@@ -23,8 +23,8 @@
   const KEY_UP = 24;
   // The approvals panel's compact layout: `<id>-compact-deny-<i>-<kind>` two fibers above a deny button, and
   // `<id>-compact-allow-<n>-<kind>` about twelve fibers above each "more allow options" menu item, where n counts the allow
-  // options after the panel's primary. The primary itself has no key. A cta key on a panel card is not this layout
-  const PANEL_KEY_HINT = /-(?:cta|compact)-/;
+  // options after the panel's primary. The primary and the menu trigger have no key. Any other key on a panel card is not
+  // this layout
   const COMPACT_DENY_RE = /^(.+)-compact-deny-(\d+)-([a-z_]+)$/;
   const COMPACT_ALLOW_RE = /^(.+)-compact-allow-(\d+)-([a-z_]+)$/;
   const PRIMARY_ATTR = 'data-hatch-approval-primary-action';
@@ -133,12 +133,12 @@
     return PURCHASE_RE.test(String(p.payloadType ?? '')) || p.paymentProvider != null || p.purchasePreapproval != null;
   }
 
-  // undefined: the fiber is not current; null: no key matching hint below the approval component within KEY_UP fibers
-  function decisionKeyOf(start, walk, hint = DECISION_KEY_HINT) {
+  // undefined: the fiber is not current; null: no cta key below the approval component within KEY_UP fibers
+  function decisionKeyOf(start, walk) {
     let f = currentOf(start, walk);
     if (!f) return undefined;
     for (let i = 0; i < KEY_UP; i++) {
-      if (typeof f.key === 'string' && hint.test(f.key)) return f.key;
+      if (typeof f.key === 'string' && DECISION_KEY_HINT.test(f.key)) return f.key;
       if (approvalsInProps(f) || !f.return) return null;
       f = currentOf(f.return, walk);
       if (!f) return undefined;
@@ -202,6 +202,30 @@
     return { state: anomalous ? 'anomalous' : 'clean', missing: anomalous, marks };
   }
 
+  // One walk up from a panel button or menu item: the first React key on the way, whatever it says, and every approval prop
+  // met up to and including the fiber that holds it. The walk stops at the first approval. undefined: not current
+  function panelPath(start, walk) {
+    let f = currentOf(start, walk);
+    if (!f) return undefined;
+    const met = [];
+    for (let i = 0; i < KEY_UP; i++) {
+      const approvals = approvalsInProps(f);
+      if (approvals) met.push(...approvals);
+      if (typeof f.key === 'string') return { key: f.key, met };
+      if (approvals || !f.return) return { key: null, met };
+      f = currentOf(f.return, walk);
+      if (!f) return undefined;
+    }
+    return { key: null, met };
+  }
+
+  // On the panel a decisionOptions field that is there but not a list (an object, say) disagrees; only an approval
+  // without the field, or with null, has no data
+  const panelHasData = a => {
+    const p = a?.serverPresentation;
+    return !!p && typeof p === 'object' && p.decisionOptions !== undefined && p.decisionOptions !== null;
+  };
+
   // How the panel draws one source's decisionOptions: the primary button, the "more allow options" menu (the allow options
   // after the primary, in order) and the deny buttons, each as a mark. The primary has no key, so it is derived: only when
   // the first option is the approval's single allow_once and every option kind is known. null when not derivable
@@ -233,32 +257,37 @@
     });
   }
 
-  // The panel copy of one approval, read in one pass like optionMarks. Sources are the card's approval, the nearest approval
-  // of every button and open menu item, and the pending entry; each must give the same derivable layout, and `[]` or a
-  // different layout from any of them vetoes the card. 'clean' needs card-side data, exactly one keyless primary under this
-  // approval, at least one compact deny key of this approval mapping to a deny option, no cta key, and every open menu item
-  // keyed to this approval. Then the primary takes the layout's primary mark, keyed denies theirs, and each menu item the
-  // option its key names. Anything else is 'anomalous' with no marks; no source with data is '' (content.js clicks nothing)
-  function panelMarks(approval, buttons, items, walk = newWalk(), pendingById = () => null) {
+  // The panel copy of one approval, read in one pass like optionMarks. Sources are the card's approval, the approvals met by
+  // every button, menu trigger and open menu item (the nearest one, and any on the way to its key), and the pending entry;
+  // each must give the same derivable layout, and `[]`, `{}` or a different layout from any of them vetoes the card. 'clean'
+  // needs card-side data, exactly one keyless primary under this approval, at least one compact deny key of this approval
+  // mapping to a deny option, keyless menu triggers under this approval, no other key, and every open menu item keyed to
+  // this approval with no other approval on its way. Then the primary takes the layout's primary mark, keyed denies theirs,
+  // and each menu item the option its key names. Anything else is 'anomalous' with no marks; no source with data is ''
+  // (content.js clicks nothing)
+  function panelMarks(approval, buttons, items, walk = newWalk(), pendingById = () => null, triggers = []) {
     const id = approval?.approvalId;
     const none = { state: '', missing: true, marks: buttons.map(() => null), itemMarks: items.map(() => null) };
     const readOf = ({ fiber }) => {
-      const key = decisionKeyOf(fiber, walk, PANEL_KEY_HINT);
-      return { key, own: key === undefined ? null : approvalsOfFiber(fiber, walk) };
+      const path = panelPath(fiber, walk);
+      const nearest = path ? approvalsOfFiber(fiber, walk) : null;
+      return { key: path?.key, own: nearest ? [...new Set([...path.met, ...nearest])] : null };
     };
     const reads = buttons.map(readOf);
     const itemReads = items.map(readOf);
+    const triggerReads = triggers.map(readOf);
     // A node without decision buttons (the menu trigger itself, say) is not a panel copy
     if (!buttons.length && !items.length) return none;
     const cached = pendingById(id);
-    const owned = [...reads, ...itemReads].flatMap(r => r.own || []);
-    const cardSide = [...new Set([approval, ...owned])].filter(a => a?.approvalId === id && hasData(a));
-    const sources = [...cardSide, ...(hasData(cached) ? [cached] : [])];
+    const owned = [...reads, ...itemReads, ...triggerReads].flatMap(r => r.own || []);
+    const cardSide = [...new Set([approval, ...owned])].filter(a => a?.approvalId === id && panelHasData(a));
+    const sources = [...cardSide, ...(panelHasData(cached) ? [cached] : [])];
     if (!sources.length) return none;
     const layouts = sources.map(panelLayout);
     let anomalous = !cardSide.length || layouts.some(l => !l) || !sameMarks(layouts);
     const layout = anomalous ? null : layouts[0];
     const ownedHere = own => !!own && own.length === 1 && own[0].approvalId === id;
+    if (triggerReads.some(({ key, own }) => key !== null || !ownedHere(own))) anomalous = true;
     let primaries = 0, denies = 0;
     const marks = reads.map(({ key, own }, i) => {
       if (!own || own.some(a => a.approvalId !== id)) {
@@ -283,7 +312,7 @@
     const itemMarks = itemReads.map(({ key, own }) => {
       const m = typeof key === 'string' ? key.match(COMPACT_ALLOW_RE) : null;
       // An item whose own approval is out of reach (the portal) is tied to the card by the id in its key
-      const mark = m && m[1] === id && own && own.every(a => a.approvalId === id) && layout ? menuMark(layout, m) : null;
+      const mark = m && m[1] === id && own?.every(a => a.approvalId === id) && layout ? menuMark(layout, m) : null;
       if (!mark) anomalous = true;
       return mark;
     });
@@ -321,8 +350,9 @@
   function markOptions(el, approvals, walk, pendingById) {
     const all = [...el.querySelectorAll('button')];
     const buttons = all.filter(b => !b.matches(MENU_SELECTOR));
+    const triggers = all.filter(b => b.matches(MENU_SELECTOR));
     const panel = onPanelCard(el);
-    const items = panel ? menuItemsOf(all.filter(b => b.matches(MENU_SELECTOR))) : [];
+    const items = panel ? menuItemsOf(triggers) : [];
     let result;
     if (!onChatCard(el) && !panel) {
       result = { state: '', missing: false, marks: buttons.map(() => null) };
@@ -330,7 +360,7 @@
       result = { state: '', missing: approvals.some(a => !hasData(a)), marks: null };
     } else if (approvals?.length === 1 && panel) {
       const read = b => ({ fiber: fiberOf(b), primary: b.getAttribute(PRIMARY_ATTR) === 'true' });
-      result = panelMarks(approvals[0], buttons.map(read), items.map(read), walk, pendingById);
+      result = panelMarks(approvals[0], buttons.map(read), items.map(read), walk, pendingById, triggers.map(read));
     } else if (approvals?.length === 1) {
       result = optionMarks(approvals[0], buttons.map(b => ({ fiber: fiberOf(b) })), walk, pendingById);
     } else {

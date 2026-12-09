@@ -426,25 +426,22 @@ async function matrix() {
   return rows;
 }
 
-// Rows where HEAD takes fewer decisions than v1.6.0, and rows where it takes the same decision through the other copy of the
-// approval. Everything else must click exactly the same elements
+// Rows where HEAD clicks less than v1.6.0. Everything else must click exactly the same elements: the other copy of the same
+// approval is a different target. With the panel copy first, v1.6.0 clicks it, so HEAD leaves the chat copy for the user too
 const GRANT_TRUSTED = ['action rule by policy', 'action rule by title', 'permission-type rule (activity Trust)', 'trusted chat', 'mode all, includeActions on'];
 const grantRows = surface => GRANT_TRUSTED.flatMap(s => ['on', 'off'].map(p => `task-wide web access, panel copy with a menu trigger | ${surface} | ${s} | preferAlways ${p}`));
-const EXPECTED_LESS = new Set(grantRows('panel'));
-const EXPECTED_OTHER_COPY = new Set(grantRows('panel + chat'));
+const EXPECTED_LESS = new Set([...grantRows('panel'), ...grantRows('panel + chat')]);
 
 test('parity matrix: HEAD never clicks what v1.6.0 would not, on chat, panel and dropdown', skip, async t => {
   const rows = await matrix();
-  const less = [], otherCopy = [];
+  const less = [];
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   for (const row of rows) {
-    assert.ok(subset(row.afterDecisions, row.beforeDecisions), `HEAD clicks more: ${row.label}: ${describeClicks(row.after)} vs ${describeClicks(row.before)}`);
-    if (!same(row.afterDecisions, row.beforeDecisions)) less.push(row);
-    else if (!same(row.after, row.before)) otherCopy.push(row);
+    assert.ok(subset(row.after, row.before), `HEAD clicks more: ${row.label}: ${describeClicks(row.after)} vs ${describeClicks(row.before)}`);
+    assert.ok(subset(row.afterDecisions, row.beforeDecisions), `HEAD decides more: ${row.label}`);
+    if (!same(row.after, row.before)) less.push(row);
   }
   for (const row of less) t.diagnostic(`less: ${row.label}: v1.6.0 ${describeClicks(row.before)}, HEAD ${describeClicks(row.after)}`);
-  for (const row of otherCopy) t.diagnostic(`other copy: ${row.label}: v1.6.0 ${describeClicks(row.before)}, HEAD ${describeClicks(row.after)}`);
-  assert.deepEqual(otherCopy.map(r => r.label).sort(), [...EXPECTED_OTHER_COPY].sort());
   if (process.env.MAA_PRINT_PARITY) {
     for (const row of rows) console.log(`${row.label} | v1.6.0 ${describeClicks(row.before)} | HEAD ${describeClicks(row.after)}`);
   }
@@ -722,4 +719,181 @@ test('the card state written by bridge.js for the recorded panel shape', () => {
   bridge.answerMark(el, undefined, () => approval({ id: ID, options: [ONCE, SITE_ALWAYS, DENY] }));
   assert.equal(el.getAttribute('data-maa-state'), 'anomalous');
   assert.deepEqual([item.getAttribute('data-maa-option-kind'), item.getAttribute('data-maa-approval-id'), item.getAttribute('data-maa-marked')], [null, null, null]);
+});
+
+// --- Review round 1: one approval, its copies, and the cards around it ---
+
+const KOREAN_CARD = CARDS['upload, labels 1.6.0 cannot read'];
+const ONCE_KEY = `${UPLOAD}@tmpfiles.org|${CHAT}`;
+
+// v1.6.0 must click something on the page (so the case is live) and HEAD exactly `expected`, among v1.6.0's elements
+async function versus(build, sync, expected, opts = {}) {
+  const before = await run('v1.6.0', build, sync, opts);
+  const after = await run('HEAD', build, sync, opts);
+  assert.ok(Object.keys(before.clicks).length, 'v1.6.0 clicks nothing here');
+  assert.ok(subset(after.clicks, before.clicks), `HEAD clicks more: ${describeClicks(after.clicks)} vs ${describeClicks(before.clicks)}`);
+  assert.deepEqual(after.clicks, expected, `v1.6.0 ${describeClicks(before.clicks)}`);
+  return { before, after };
+}
+const ALWAYS_ON = { ...TRUSTING, preferAlways: true };
+
+test('the chat copy is never clicked in place of a panel copy v1.6.0 would click first', skip, async () => {
+  // Deny first: the panel copy is not derivable, v1.6.0 clicks its primary (Allow once); the chat copy would give Always
+  const denyFirst = fx => {
+    const a = KOREAN_CARD.approval(ID);
+    const [once, always, deny] = a.serverPresentation.decisionOptions;
+    a.serverPresentation.decisionOptions = [deny, once, always];
+    panelCopy(fx, KOREAN_CARD, a);
+    chatCopy(fx, KOREAN_CARD, a);
+    return { pending: [a] };
+  };
+  const { before } = await versus(denyFirst, ALWAYS_ON, {});
+  assert.deepEqual(before.clicks, PRIMARY);
+  // The panel copy reads anomalous (a deny without its key)
+  await versus(fx => {
+    const a = KOREAN_CARD.approval(ID);
+    panelCopy(fx, KOREAN_CARD, a, { denyKeys: [null] });
+    chatCopy(fx, KOREAN_CARD, a);
+    return { pending: [a] };
+  }, ALWAYS_ON, {});
+  // A broad item refused in the dropdown: the chat copy's Allow once is not clicked in its place, on this scan or the next
+  const broad = await versus(fx => {
+    const a = approval({ id: ID, options: [ONCE, BROAD_ALWAYS, DENY] });
+    panelCopy(fx, UPLOAD_CARD, a);
+    chatCopy(fx, UPLOAD_CARD, a);
+    return { pending: [a] };
+  }, ALWAYS_ON, {});
+  assert.deepEqual(broad.before.clicks, { 'item:一律允許所有動作': 1 });
+  // Two always options of one kind: 1.6.0 clicks the item its wording matches, HEAD neither that nor the chat copy's
+  await versus(fx => {
+    const a = approval({ id: ID, options: [ONCE, { ...SITE_ALWAYS, labelText: '這個網站' }, DOMAIN_ALWAYS, DENY] });
+    panelCopy(fx, UPLOAD_CARD, a);
+    chatCopy(fx, UPLOAD_CARD, a);
+    return { pending: [a] };
+  }, ALWAYS_ON, {});
+});
+
+test('a "just this once" grant left on a refused card is not spent on another approval with the same key', skip, async () => {
+  const local = { local: { allowOnce: [ONCE_KEY] } };
+  // The other approval is a purchase on the chat surface
+  const purchase = fx => {
+    const a = approval({ id: ID, options: [DENY, ONCE, SITE_ALWAYS] });
+    const b = approval({ id: OTHER, options: [ONCE, SITE_ALWAYS, DENY], extra: { paymentProvider: 'stripe' } });
+    panelCopy(fx, UPLOAD_CARD, a);
+    chatCopy(fx, UPLOAD_CARD, b);
+    return { pending: [a, b] };
+  };
+  const { before } = await versus(purchase, { preferAlways: false }, {}, local);
+  assert.deepEqual(before.clicks, PRIMARY);
+  // Two panel copies of different approvals
+  await versus(fx => {
+    const a = approval({ id: ID, options: [ONCE, SITE_ALWAYS, DENY] });
+    const b = approval({ id: OTHER, options: [ONCE, SITE_ALWAYS, DENY] });
+    panelCopy(fx, UPLOAD_CARD, a, { denyKeys: [null] });
+    panelCopy(fx, UPLOAD_CARD, b);
+    return { pending: [a, b] };
+  }, { preferAlways: false }, {}, local);
+});
+
+test('a batch row or preview row is not clicked when v1.6.0 would click another card first', skip, async () => {
+  // The batch's first row reads anomalous (a cta key on its primary): 1.6.0 clicks it and leaves the second for the next pass
+  const batch = fx => {
+    const built = panelBatch(fx);
+    doc.querySelector('[data-hatch-approval-primary-action]').__reactFiber$test.return.return.key = `${ID}-cta-0-allow_once`;
+    return built;
+  };
+  for (const preferAlways of [true, false]) await versus(batch, { ...TRUSTING, preferAlways }, {});
+  // A trusted preview row: 1.6.0 clicks the expanded card (left for the user here) and so never expands the preview
+  const preview = fx => {
+    const untrusted = approval({ id: OTHER, options: [DENY, ONCE] });
+    panelCopy(fx, UPLOAD_CARD, untrusted);
+    const row = doc.querySelector('section').append(new El('button', { 'aria-expanded': 'false' }, [], `${UPLOAD_CARD.question} 此任務來自${CHAT}。`));
+    const holder = { memoizedProps: { approval: approval({ id: ID, options: [ONCE, SITE_ALWAYS, DENY] }) } };
+    addChild(fiberRoot(), holder);
+    const leaf = { memoizedProps: {} };
+    link(holder, [leaf]);
+    row.__reactFiber$test = leaf;
+    fx.track('preview', row);
+    return { pending: [untrusted, holder.memoizedProps.approval] };
+  };
+  const { before } = await versus(preview, ALWAYS_ON, {});
+  assert.deepEqual(before.clicks, PRIMARY);
+});
+
+test('a foreign approval anywhere on the way to a menu item\'s key vetoes the card', skip, async () => {
+  const build = fx => {
+    const a = approval({ id: ID, options: [ONCE, SITE_ALWAYS, DENY] });
+    const { el, trigger } = panelCopy(fx, UPLOAD_CARD, a);
+    doc.addEventListener('pointerdown', e => {
+      if (e.target !== trigger) return;
+      let f = doc.querySelector('[role="menuitem"]').__reactFiber$test;
+      while (!f.key) f = f.return;
+      f.memoizedProps.approval = approval({ id: OTHER, options: [ONCE, SITE_ALWAYS, DENY] });
+    });
+    return { pending: [a], el, trigger };
+  };
+  await versus(build, ALWAYS_ON, {});
+  // The bridge's read with that menu open
+  makeDocument();
+  const fx = fixture();
+  const { el, trigger } = build(fx);
+  trigger.dispatchEvent({ type: 'pointerdown' });
+  VERSIONS.HEAD.bridge.markItem(el, undefined, () => null);
+  assert.equal(el.getAttribute('data-maa-state'), 'anomalous');
+  assert.equal(doc.querySelector('[role="menuitem"]').getAttribute('data-maa-approval-id'), null);
+});
+
+test('a menu trigger with another reading of the approval, or with a key, vetoes the card', skip, async () => {
+  const withTrigger = change => fx => {
+    const a = approval({ id: ID, options: [ONCE, SITE_ALWAYS, DENY] });
+    const { el, trigger } = panelCopy(fx, UPLOAD_CARD, a);
+    change(trigger);
+    return { pending: [a], el };
+  };
+  const broad = withTrigger(t => { t.__reactFiber$test.return.memoizedProps = { approval: approval({ id: ID, options: [ONCE, BROAD_ALWAYS, DENY] }) }; });
+  const { after } = await versus(broad, ALWAYS_ON, {});
+  assert.equal(after.built.el.getAttribute('data-maa-state'), 'anomalous');
+  const foreign = withTrigger(t => { t.__reactFiber$test.return.memoizedProps = { approval: approval({ id: OTHER, options: [ONCE, SITE_ALWAYS, DENY] }) }; });
+  await versus(foreign, { ...TRUSTING, preferAlways: false }, {});
+  const keyed = withTrigger(t => { t.__reactFiber$test.return.return.key = 'allow-options'; });
+  await versus(keyed, { ...TRUSTING, preferAlways: false }, {});
+});
+
+test('decisionOptions present but not a list, on any source, vetoes the card', skip, async () => {
+  for (const options of [{}, 'allow_once', 0]) {
+    const build = fx => {
+      const a = approval({ id: ID, options: [ONCE, SITE_ALWAYS, DENY] });
+      const { el } = panelCopy(fx, UPLOAD_CARD, a);
+      return { pending: [approval({ id: ID, options })], el };
+    };
+    for (const preferAlways of [true, false]) {
+      const { after } = await versus(build, { ...TRUSTING, preferAlways }, {});
+      assert.equal(after.built.el.getAttribute('data-maa-state'), 'anomalous', JSON.stringify(options));
+    }
+  }
+});
+
+test('a key that is neither compact nor cta on a panel button vetoes the card', skip, async () => {
+  for (const spec of [{ primaryKey: 'other-action' }, { denyKeys: ['deny-button'] }, { primaryKey: '0' }]) {
+    const build = fx => {
+      const a = approval({ id: ID, options: [ONCE, SITE_ALWAYS, DENY] });
+      const { el } = panelCopy(fx, UPLOAD_CARD, a, spec);
+      return { pending: [a], el };
+    };
+    const { after } = await versus(build, { ...TRUSTING, preferAlways: false }, {});
+    assert.equal(after.built.el.getAttribute('data-maa-state'), 'anomalous', JSON.stringify(spec));
+  }
+});
+
+test('a dropdown item that is foreign or unread leaves the approval for the user, even when the menu closes at once', skip, async () => {
+  const items = [{ key: `${OTHER}-compact-allow-0-allow_always`, label: '其他選項' }];
+  const { before, after } = await versus(panelOf([ONCE, SITE_ALWAYS, DENY], { items }), ALWAYS_ON, {});
+  assert.deepEqual(before.clicks, PRIMARY);
+  assert.equal(after.opened, 1, 'the menu is not reopened');
+  assert.deepEqual(after.pending, [ONCE_KEY]);
+  // An item without a key
+  await versus(panelOf([ONCE, SITE_ALWAYS, DENY], { items: [{ key: null, label: '其他選項' }] }), ALWAYS_ON, {});
+  // Control: a clean item without 1.6.0's wording closes the menu and Allow once is clicked, as on 1.6.0
+  const clean = [{ key: `${ID}-compact-allow-0-allow_always`, label: '其他選項' }];
+  await versus(panelOf([ONCE, SITE_ALWAYS, DENY], { items: clean }), ALWAYS_ON, PRIMARY);
 });

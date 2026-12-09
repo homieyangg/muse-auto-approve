@@ -55,7 +55,8 @@ const usedOnce = new Set();
 const handledAt = new WeakMap();
 const handledKeys = new Map();
 const handledIds = new Map();
-// Approval ids whose panel menu item was refused on fresh data: 1.6.0 would have clicked that item, so they are left for the user
+// Approval ids whose panel menu item was refused on fresh data: 1.6.0 would have clicked that item, so with Prefer "Always
+// allow" on no copy of the approval is clicked
 const menuRefused = new Set();
 const seenIds = new Set();
 const linkedTitles = new Set();
@@ -212,6 +213,7 @@ function scan() {
   const waiting = new Map();
   const busyCards = new Set();
   const trustedKeys = new Set();
+  const refused = newRefused();
   let trusted = 0;
   for (const [node, buttons] of cards) {
     const card = cardOf(node, buttons);
@@ -223,11 +225,22 @@ function scan() {
       busyCards.add(buttons.body);
       continue;
     }
-    const onceOnly = onceAllowed(key);
-    const preferAlways = settings.preferAlways && !onceOnly;
-    const clickable = !!AAM.clickTarget(buttons, preferAlways) && !(preferAlways && buttons.panel && menuRefused.has(buttons.approvalId));
-    if (!clickable || !AAG.canAutoApprove(settings, card, onceOnly)) {
+    // 1.6.0 would have handled this approval through a copy left for the user earlier in this pass
+    if (refusedElsewhere(refused, buttons, key)) {
+      trusted++;
       addWaiting(waiting, pendingItem(card, key));
+      continue;
+    }
+    const onceOnly = onceAllowed(key) && !refused.once.has(key);
+    const preferAlways = settings.preferAlways && !onceOnly;
+    const trust = AAG.canAutoApprove(settings, card, onceOnly);
+    const clickable = !!AAM.clickTarget(buttons, preferAlways) && !(preferAlways && menuRefused.has(buttons.approvalId));
+    if (!clickable || !trust || refused.bodies.has(buttons.body)) {
+      addWaiting(waiting, pendingItem(card, key));
+      if (AAM.legacyTarget(buttons, preferAlways) && trust) {
+        trusted++;
+        refuseLegacy(refused, buttons, key, onceOnly, busyCards, now);
+      }
       continue;
     }
     trusted++;
@@ -256,6 +269,29 @@ function scan() {
   const panelOpen = previews.length || cards.some(([, b]) => b.surface === 'panel');
   if (!panelOpen) openBackgroundApproval(now, signature, hidden);
   else blockedBanner = { text: lastClickedBanner || signature, at: now };
+}
+
+// What 1.6.0 would have taken in this pass on cards left for the user: their approval ids, their keys by surface (for cards
+// without an id), their "just this once" grants and their combined cards. Later cards may not take any of it in their place
+function newRefused() {
+  return { ids: new Set(), keys: new Map(), once: new Set(), bodies: new Set() };
+}
+
+// The copy 1.6.0 would have clicked was left for the user: other copies of the approval wait too, as handledElsewhere skips them on 1.6.0
+function refusedElsewhere(refused, { approvalId, surface }, key) {
+  if (approvalId) return refused.ids.has(approvalId);
+  return refused.keys.has(key) && refused.keys.get(key) !== surface;
+}
+
+// A card 1.6.0 would click and this build leaves for the user: records what 1.6.0's approve would have claimed, unless the
+// combined card was already busy or settling (1.6.0 would not have clicked it this pass either)
+function refuseLegacy(refused, buttons, key, onceOnly, busyCards, now) {
+  if (busyCards.has(buttons.body) || now < (settleUntil.get(buttons.body) || 0)) return;
+  busyCards.add(buttons.body);
+  refused.bodies.add(buttons.body);
+  if (buttons.approvalId) refused.ids.add(buttons.approvalId);
+  refused.keys.set(key, buttons.surface);
+  if (onceOnly) refused.once.add(key);
 }
 
 function onceAllowed(key) {
@@ -541,14 +577,21 @@ function releaseRefused(node, buttons, key, onceOnly, evidence, held, reads) {
 
 // 右側面板和批次卡把一律允許收進「更多允許選項」選單，要的話打開選單去按；選單裡沒有才按允許一次
 // allowed() is asked right before clicking, and again after the menu wait, since muse may have swapped the card meanwhile.
-// A chat card read from data never opens the menu. A panel card opens it where 1.6.0 did and its item must pass the fresh
-// data check; a refused item is not replaced by Allow once, and the approval is left for the user.
-// Returns null when nothing was clicked
+// A chat card read from data never opens the menu. A panel card opens it where 1.6.0 did; while it is open every item must
+// read as this approval, and the item clicked must pass the fresh data check. A refused or foreign item is not replaced
+// by Allow once, and the approval is left for the user. Returns null when nothing was clicked
 async function clickAllow(node, buttons, preferAlways, allowed) {
   const { always, once, menu, data, panel } = buttons;
   if (!allowed()) return null;
   const opens = panel ? !panel.always && !!panel.once && !!once : !always && !!once && !data;
-  const item = preferAlways && opens && menu && isClickable(menu) ? await openAlwaysItem(menu) : null;
+  const list = preferAlways && opens && menu && isClickable(menu) ? await openMenu(menu) : null;
+  const item = list ? [...list.querySelectorAll('[role="menuitem"]')].find(i => ALWAYS_RE.test(labelOf(i))) || null : null;
+  if (panel && list && !(allowed() && menuReadClean(node, buttons, list))) {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    refuseMenu(buttons.approvalId);
+    return null;
+  }
+  if (list && !item) closeMenu(menu);
   const target = item || AAM.clickTarget(buttons, preferAlways);
   const inPlace = item
     ? node.contains(menu) && !!document.getElementById(menu.getAttribute('aria-controls'))?.contains(item)
@@ -568,21 +611,30 @@ function refuseMenu(approvalId) {
   if (menuRefused.size > MENU_REFUSED_LIMIT) menuRefused.delete(menuRefused.values().next().value);
 }
 
-// Radix 選單要 pointerdown 才會打開，選項渲染在卡片外，從 aria-controls 找；找不到一律允許就關掉選單
-async function openAlwaysItem(menu) {
+// The panel's open menu as the fresh mark just read it: the card clean for the same approval, and every item answered for
+// this request with this approval's id
+function menuReadClean(node, buttons, list) {
+  const token = node.getAttribute(MARK_REQUEST_ATTR);
+  if (!buttons.approvalId || !freshlyMarked(node) || node.getAttribute(ID_ATTR) !== buttons.approvalId || node.getAttribute(STATE_ATTR) !== 'clean') return false;
+  return [...list.querySelectorAll('[role="menuitem"]')].every(i => i.getAttribute(ID_ATTR) === buttons.approvalId && i.getAttribute(MARKED_ATTR) === token);
+}
+
+// Radix 選單要 pointerdown 才會打開，選項渲染在卡片外，從 aria-controls 找；等不到選單就關掉
+async function openMenu(menu) {
   if (menu.getAttribute('aria-expanded') !== 'true') {
     menu.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
   }
   for (let waited = 0; waited < MENU_WAIT_MS; waited += 100) {
     await new Promise(resolve => setTimeout(resolve, 100));
     const list = document.getElementById(menu.getAttribute('aria-controls'));
-    if (!list) continue;
-    const item = [...list.querySelectorAll('[role="menuitem"]')].find(i => ALWAYS_RE.test(labelOf(i)));
-    if (item) return item;
-    break;
+    if (list) return list;
   }
-  if (menu.getAttribute('aria-expanded') === 'true') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  closeMenu(menu);
   return null;
+}
+
+function closeMenu(menu) {
+  if (menu.getAttribute('aria-expanded') === 'true') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 }
 
 // 跟上一輪比對：新出現的記成等你決定，消失的代表使用者自己在 muse 處理了，最後回報給背景算工具列數字
