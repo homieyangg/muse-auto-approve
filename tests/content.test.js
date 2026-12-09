@@ -13,8 +13,8 @@ const AAG = require('../guard.js');
 
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const CONTENT = read('content.js');
-// main before this change, to check that the panel surface still behaves exactly as there
-const MAIN_COMMIT = '3720d1f';
+// The last release, to check that the panel surface never clicks more than there
+const MAIN_COMMIT = 'v1.6.0';
 function mainSources() {
   try {
     const show = file => execFileSync('git', ['show', `${MAIN_COMMIT}:${file}`], { cwd: path.join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
@@ -342,8 +342,8 @@ test('without data, the pre-click check is main\'s: a menu item is clicked thoug
   }
 });
 
-// Scope cut: the panel and its menu are not read from data; every panel case must click exactly what main clicks
-test('a panel card behaves exactly as on main', { skip: !mainSources() && `${MAIN_COMMIT} is not in this clone` }, async () => {
+// A panel card bridge.js gave no state is left for the user: it clicks nothing where 1.6.0 clicked by text, and waits instead
+test('a panel card without a data read clicks nothing and is listed as waiting', { skip: !mainSources() && `${MAIN_COMMIT} is not in this clone` }, async () => {
   const fixtures = {
     'always item in the menu': {},
     'no always item in the menu': { itemText: 'Allow once' },
@@ -364,11 +364,15 @@ test('a panel card behaves exactly as on main', { skip: !mainSources() && `${MAI
   const main = mainSources();
   for (const [name, spec] of Object.entries(fixtures)) {
     for (const [mode, sync] of Object.entries(settings)) {
-      const expected = await run(spec, sync, main);
-      assert.deepEqual(await run(spec, sync, null), expected, `${name}, ${mode}`);
+      const before = await run(spec, sync, main);
+      const after = await run(spec, sync, null);
+      assert.deepEqual(after.clicks, [0, 0, 0], `${name}, ${mode}`);
+      // A card 1.6.0 clicked is waiting now; the others are listed exactly as there
+      const expected = before.clicks.some(Boolean) ? [...new Set([...before.pending, 'example.com|'])] : before.pending;
+      assert.deepEqual(after.pending, expected, `${name}, ${mode}`);
     }
   }
-  // A sanity check that the fixture exercises the menu at all
+  // A sanity check that the fixture exercises the menu at all on 1.6.0
   assert.deepEqual((await run({}, { mode: 'all' }, main)).clicks, [0, 0, 1]);
 });
 

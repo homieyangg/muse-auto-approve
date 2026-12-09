@@ -16,6 +16,7 @@ const MENU_WAIT_MS = 1000;
 const BACKGROUND_SURFACE_SELECTOR = '[data-testid="hatch-inline-approval-card"][data-hatch-background-approval-surface="true"]';
 const CARD_SELECTOR = '[data-testid="hatch-inline-approval-card"]:not([data-hatch-background-approval-surface="true"])';
 const CHAT_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="chat"]`;
+const PANEL_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="panel"]`;
 const REVIEW_RETRY_MS = 10000;
 const REVIEW_BLOCK_MS = 10 * 60 * 1000;
 const UNREADABLE_DEBOUNCE_MS = 3000;
@@ -34,13 +35,15 @@ const PENDING_ATTR = 'data-maa-pending';
 const SITE_ATTR = 'data-maa-site';
 // The approval's own host field as muse holds it, e.g. 'browser' on upload cards
 const HOST_ATTR = 'data-maa-host';
-// Set by bridge.js on each decision button of a chat card from muse's decisionOptions, and the card state on the card or item
+// Set by bridge.js on each decision button of a chat or panel card, and each item of a panel card's open menu, from muse's
+// decisionOptions, and the card state on the card or item
 const OPTION_KIND_ATTR = 'data-maa-option-kind';
 const LABEL_KIND_ATTR = 'data-maa-label-kind';
 const SCOPE_ATTR = 'data-maa-scope';
 const STATE_ATTR = 'data-maa-state';
 const DATA_PATH_ATTR = 'data-maa-data-path';
 const SEEN_LIMIT = 2000;
+const MENU_REFUSED_LIMIT = 200;
 const AVATAR_SELECTOR = '[data-hatch-avatar-interaction="true"]';
 // 只有副聊天室的列有右鍵選單，主要聊天室和 WhatsApp 這類頻道沒有
 const CHAT_ROW_SELECTOR = '[data-testid="hatch-thread-row"][data-slot="context-menu-trigger"]';
@@ -52,6 +55,8 @@ const usedOnce = new Set();
 const handledAt = new WeakMap();
 const handledKeys = new Map();
 const handledIds = new Map();
+// Approval ids whose panel menu item was refused on fresh data: 1.6.0 would have clicked that item, so they are left for the user
+const menuRefused = new Set();
 const seenIds = new Set();
 const linkedTitles = new Set();
 const settleUntil = new WeakMap();
@@ -82,34 +87,43 @@ function isClickable(el) {
   return el.getClientRects().length > 0;
 }
 
-// Picks by the card state and option attributes bridge.js wrote on a marked muse card; without them by button text as on main
+const optionOf = el => ({ kind: el.getAttribute(OPTION_KIND_ATTR) || '', labelKind: el.getAttribute(LABEL_KIND_ATTR) || '', scope: el.getAttribute(SCOPE_ATTR) || '' });
+
+// Picks by the card state and option attributes bridge.js wrote on a marked muse card; without them by button text as on main.
+// A panel card (unless sent down the text rules) clicks only what both the text rules and its data pick
 function findAllowButtons(scope) {
   const candidates = [...scope.querySelectorAll(BUTTON_SELECTOR)].filter(isClickable).map(b => ({
     el: b,
     text: labelOf(b),
     primary: b.matches(PRIMARY_SELECTOR),
     menu: b.matches(MENU_SELECTOR),
-    kind: b.getAttribute(OPTION_KIND_ATTR) || '',
-    labelKind: b.getAttribute(LABEL_KIND_ATTR) || '',
-    scope: b.getAttribute(SCOPE_ATTR) || '',
+    ...optionOf(b),
   }));
+  if (onPanel(scope) && !takesTextRules(scope)) return AAM.pickPanelButtons(candidates, panelState(scope));
   return AAM.pickAllowButtons(candidates, cardState(scope));
 }
 
-// 'clean' or 'anomalous' when bridge.js read this card's options, '' otherwise and for a card that takes the text rules
+function onPanel(scope) {
+  return !!scope.closest(PANEL_CARD_SELECTOR);
+}
+
+function panelState(scope) {
+  return (scope.getAttribute(ID_ATTR) && scope.getAttribute(STATE_ATTR)) || '';
+}
+
+// 'clean' or 'anomalous' when bridge.js read this card's options, '' otherwise and for a card that takes the text rules.
+// A panel card always has a state: 'unread' when bridge.js gave none
 function cardState(scope) {
+  if (onPanel(scope) && !takesTextRules(scope)) return panelState(scope) || 'unread';
   const state = (scope.closest(CARD_SELECTOR) && scope.getAttribute(ID_ATTR) && scope.getAttribute(STATE_ATTR)) || '';
   return state && !takesTextRules(scope) ? state : '';
 }
 
-// A single chat card (not a combined-card item) that AAM.takesTextRules sends down the panel copy's text rules
+// A single chat or panel card (not a combined-card item) that AAM.takesTextRules sends down the text rules 1.6.0 used on
+// the panel copy
 function takesTextRules(scope) {
-  if (!scope.matches(CHAT_CARD_SELECTOR)) return false;
-  const buttons = [...scope.querySelectorAll(BUTTON_SELECTOR)].map(b => ({
-    kind: b.getAttribute(OPTION_KIND_ATTR) || '',
-    labelKind: b.getAttribute(LABEL_KIND_ATTR) || '',
-    scope: b.getAttribute(SCOPE_ATTR) || '',
-  }));
+  if (!scope.matches(CHAT_CARD_SELECTOR) && !scope.matches(PANEL_CARD_SELECTOR)) return false;
+  const buttons = [...scope.querySelectorAll(BUTTON_SELECTOR)].map(optionOf);
   return AAM.takesTextRules({ state: scope.getAttribute(STATE_ATTR), policy: scope.getAttribute(POLICY_ATTR), menu: !!scope.querySelector(MENU_SELECTOR), buttons });
 }
 
@@ -147,7 +161,7 @@ function approvalCards() {
       const found = (node.hasAttribute(ID_ATTR) || hasDeny(node)) && findAllowButtons(node);
       // A card whose options were read but offer nothing that may be clicked is still listed as waiting
       const state = cardState(node);
-      const buttons = found || (state && { always: null, once: null, data: true, state });
+      const buttons = found || (state && state !== 'unread' && { always: null, once: null, data: true, state });
       if (!buttons) continue;
       const surface = card.getAttribute('data-hatch-approval-surface') || '';
       cards.set(node, { ...buttons, menu: node.querySelector(MENU_SELECTOR), body: card, heading, surface, approvalId: node.getAttribute(ID_ATTR) || '', muse: true, textRules: takesTextRules(node) });
@@ -210,7 +224,8 @@ function scan() {
       continue;
     }
     const onceOnly = onceAllowed(key);
-    const clickable = !!AAM.clickTarget(buttons, settings.preferAlways && !onceOnly);
+    const preferAlways = settings.preferAlways && !onceOnly;
+    const clickable = !!AAM.clickTarget(buttons, preferAlways) && !(preferAlways && buttons.panel && menuRefused.has(buttons.approvalId));
     if (!clickable || !AAG.canAutoApprove(settings, card, onceOnly)) {
       addWaiting(waiting, pendingItem(card, key));
       continue;
@@ -489,7 +504,17 @@ function stillAllowed(node, buttons, key, onceOnly, target, reads) {
   // Without data the check stays main's, except that data turning up since the scan sends the card back to the next scan
   if (!buttons.data) return !cardState(node);
   if (!freshlyMarked(node) || (node.getAttribute(ID_ATTR) || '') !== (buttons.approvalId || '')) return false;
-  return AAM.samePick(buttons, findAllowButtons(node), target);
+  const fresh = findAllowButtons(node);
+  if (buttons.panel && !node.contains(target)) return menuItemAllowed(node, buttons, fresh, target);
+  return AAM.samePick(buttons, fresh, target);
+}
+
+// A panel menu item 1.6.0's text rules picked: the fresh mark must still read the card clean, its confirmed once must be the
+// same button, and the item must carry this approval's id, the same token, and an option the whitelist allows as always
+function menuItemAllowed(node, buttons, fresh, item) {
+  if (!buttons.approvalId || !fresh?.panel || fresh.state !== 'clean' || buttons.state !== 'clean' || fresh.once !== buttons.once) return false;
+  const token = node.getAttribute(MARK_REQUEST_ATTR);
+  return item.getAttribute(ID_ATTR) === buttons.approvalId && item.getAttribute(MARKED_ATTR) === token && AAM.optionRole(optionOf(item)) === 'always';
 }
 
 function freshlyMarked(node) {
@@ -516,22 +541,31 @@ function releaseRefused(node, buttons, key, onceOnly, evidence, held, reads) {
 
 // 右側面板和批次卡把一律允許收進「更多允許選項」選單，要的話打開選單去按；選單裡沒有才按允許一次
 // allowed() is asked right before clicking, and again after the menu wait, since muse may have swapped the card meanwhile.
+// A chat card read from data never opens the menu. A panel card opens it where 1.6.0 did and its item must pass the fresh
+// data check; a refused item is not replaced by Allow once, and the approval is left for the user.
 // Returns null when nothing was clicked
 async function clickAllow(node, buttons, preferAlways, allowed) {
-  const { always, once, menu, data } = buttons;
+  const { always, once, menu, data, panel } = buttons;
   if (!allowed()) return null;
-  // Menu items are not read from approval data, so a card read from data never opens the menu
-  const item = preferAlways && !always && once && menu && !data && isClickable(menu) ? await openAlwaysItem(menu) : null;
+  const opens = panel ? !panel.always && !!panel.once && !!once : !always && !!once && !data;
+  const item = preferAlways && opens && menu && isClickable(menu) ? await openAlwaysItem(menu) : null;
   const target = item || AAM.clickTarget(buttons, preferAlways);
   const inPlace = item
     ? node.contains(menu) && !!document.getElementById(menu.getAttribute('aria-controls'))?.contains(item)
     : !!target && target.isConnected && node.contains(target);
   if (!inPlace || !allowed(target)) {
     if (item) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    if (item && panel) refuseMenu(buttons.approvalId);
     return null;
   }
   target.click();
   return (item || target === always) ? 'always' : 'once';
+}
+
+function refuseMenu(approvalId) {
+  if (!approvalId) return;
+  menuRefused.add(approvalId);
+  if (menuRefused.size > MENU_REFUSED_LIMIT) menuRefused.delete(menuRefused.values().next().value);
 }
 
 // Radix 選單要 pointerdown 才會打開，選項渲染在卡片外，從 aria-controls 找；找不到一律允許就關掉選單
@@ -632,7 +666,7 @@ function reuseWaitingRow(log, w) {
   });
 }
 
-// Chat-surface cards whose approval data bridge.js could not read cleanly; panel cards use text rules by design
+// Chat-surface cards whose approval data bridge.js could not read cleanly; panel copies are not counted
 function unreadableChatNodes() {
   const nodes = [];
   for (const card of document.querySelectorAll(CHAT_CARD_SELECTOR)) {

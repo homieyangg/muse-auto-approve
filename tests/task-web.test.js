@@ -26,6 +26,7 @@ const show = (rev, files) => {
 // 1.4.0 had no guard.js; its content.js holds the trust decision
 const V140 = show('v1.4.0', ['shared.js', 'content.js']);
 const MAIN = show(MAIN_COMMIT, ['shared.js', 'guard.js', 'content.js']);
+const MAIN_BRIDGE = show(MAIN_COMMIT, ['bridge.js']);
 
 function parseCompound(sel) {
   const parts = [];
@@ -204,14 +205,16 @@ function decisionButtons(options) {
   return options.map((o, i) => new El('button', i === 0 ? { 'data-hatch-approval-primary-action': 'true' } : { 'data-pel-click': 'chat_inline_approval_decision' }, [], o.labelText));
 }
 
-// A single-approval card on the chat surface (cta keys) or the approvals panel (compact, no cta keys)
+// A single-approval card on the chat surface (cta keys) or the approvals panel (compact keys)
 function grantCard({ surface = 'chat', approval = grantApproval(), keys, props = { approval }, question, pending, tree } = {}) {
   const options = approval.serverPresentation.decisionOptions;
   const buttons = decisionButtons(options);
   const attrs = { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': surface, 'data-hatch-single-approval': 'true' };
   const row = new El('div', {}, buttons);
   const card = new El('div', attrs, [...cardText(question), row]);
-  const ctaKeys = keys || (surface === 'chat' ? options.map((o, i) => `${approval.approvalId}-cta-${i}-${o.kind}`) : options.map(() => null));
+  // The panel's compact layout as recorded: the primary has no key, deny buttons carry `<id>-compact-deny-<i>-<kind>`
+  const compact = (o, i) => (o.kind.startsWith('deny') ? `${approval.approvalId}-compact-deny-${options.slice(0, i).filter(p => p.kind.startsWith('deny')).length}-${o.kind}` : null);
+  const ctaKeys = keys || (surface === 'chat' ? options.map((o, i) => `${approval.approvalId}-cta-${i}-${o.kind}`) : options.map(compact));
   attachTree(fiberRoot(), props, card, buttons, ctaKeys, tree);
   doc.body.append(surface === 'panel' ? new El('section', {}, [card]) : card);
   return { card, row, buttons, approval, pending };
@@ -256,7 +259,8 @@ function combinedCard(approvals) {
 
 // Runs bridge.js's markItem as its maa-mark listener and periodic pass do. onMark runs first on each request and may
 // change the data, or return false to leave the request unanswered while the old attributes stay
-function realBridge(pending, onMark = () => {}) {
+function realBridge(pending, onMark = () => {}, mark = markItem) {
+  const markItem = mark;
   const pendingById = id => pending.find(a => a.approvalId === id) || null;
   for (const el of doc.querySelectorAll('[data-testid="hatch-inline-approval-card"], [aria-expanded]')) markItem(el, undefined, pendingById);
   doc.addEventListener('maa-mark', e => {
@@ -270,10 +274,19 @@ function realBridge(pending, onMark = () => {}) {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const quiet = fn => { const warn = console.warn; console.warn = () => {}; try { return fn(); } finally { console.warn = warn; } };
 
+// Each version runs with its own bridge.js where it matters: main's panel copy was never read from data
+function bridgeOf(source) {
+  const ctx = { module: { exports: {} }, console };
+  vm.createContext(ctx);
+  vm.runInContext(source, ctx);
+  return ctx.module.exports.markItem;
+}
+const MAIN_MARK = MAIN_BRIDGE && bridgeOf(MAIN_BRIDGE[0]);
+
 async function run(build, sync, sources, { onMark, local } = {}) {
   makeDocument();
   const fixture = build();
-  quiet(() => realBridge(fixture.pending || [fixture.approval || grantApproval()], onMark));
+  quiet(() => realBridge(fixture.pending || [fixture.approval || grantApproval()], onMark, sources === MAIN ? MAIN_MARK : markItem));
   const env = loadContent(sync, sources, local);
   env.ctx.scan();
   await tick();

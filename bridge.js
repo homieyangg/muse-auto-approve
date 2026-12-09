@@ -12,9 +12,8 @@
   const MARK_EVENT = 'maa-mark';
   const MARK_REQUEST_ATTR = 'data-maa-mark-request';
   const MARKED_ATTR = 'data-maa-marked';
-  // Only chat-surface cards are read from approval data; the approvals panel and its "more allow options" menu keep main's
-  // text rules
   const CHAT_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="chat"]`;
+  const PANEL_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="panel"]`;
   const BACKGROUND_SELECTOR = '[data-hatch-background-approval-surface="true"]';
   const MENU_SELECTOR = '[aria-haspopup="menu"]';
   // The decision key seen on the chat layout's button components a few fibers above each <button>:
@@ -22,6 +21,17 @@
   const DECISION_KEY_RE = /^(.+)-cta-(\d+)-([a-z_]+)$/;
   const DECISION_KEY_HINT = /-cta-/;
   const KEY_UP = 24;
+  // The approvals panel's compact layout: `<id>-compact-deny-<i>-<kind>` two fibers above a deny button, and
+  // `<id>-compact-allow-<n>-<kind>` about twelve fibers above each "more allow options" menu item, where n counts the allow
+  // options after the panel's primary. The primary itself has no key. A cta key on a panel card is not this layout
+  const PANEL_KEY_HINT = /-(?:cta|compact)-/;
+  const COMPACT_DENY_RE = /^(.+)-compact-deny-(\d+)-([a-z_]+)$/;
+  const COMPACT_ALLOW_RE = /^(.+)-compact-allow-(\d+)-([a-z_]+)$/;
+  const PRIMARY_ATTR = 'data-hatch-approval-primary-action';
+  const MENU_ITEM_SELECTOR = '[role="menuitem"]';
+  const ALLOW_KINDS = ['allow_once', 'allow_always'];
+  const DENY_KINDS = ['deny', 'deny_always'];
+  const ID_ATTR = 'data-maa-approval-id';
   const OPTION_ATTRS = { kind: 'data-maa-option-kind', labelKind: 'data-maa-label-kind', scope: 'data-maa-scope' };
   const DATA_PATH_ATTR = 'data-maa-data-path';
   const STATE_ATTR = 'data-maa-state';
@@ -123,12 +133,12 @@
     return PURCHASE_RE.test(String(p.payloadType ?? '')) || p.paymentProvider != null || p.purchasePreapproval != null;
   }
 
-  // undefined: the fiber is not current; null: no cta key below the approval component within KEY_UP fibers
-  function decisionKeyOf(start, walk) {
+  // undefined: the fiber is not current; null: no key matching hint below the approval component within KEY_UP fibers
+  function decisionKeyOf(start, walk, hint = DECISION_KEY_HINT) {
     let f = currentOf(start, walk);
     if (!f) return undefined;
     for (let i = 0; i < KEY_UP; i++) {
-      if (typeof f.key === 'string' && DECISION_KEY_HINT.test(f.key)) return f.key;
+      if (typeof f.key === 'string' && hint.test(f.key)) return f.key;
       if (approvalsInProps(f) || !f.return) return null;
       f = currentOf(f.return, walk);
       if (!f) return undefined;
@@ -192,6 +202,96 @@
     return { state: anomalous ? 'anomalous' : 'clean', missing: anomalous, marks };
   }
 
+  // How the panel draws one source's decisionOptions: the primary button, the "more allow options" menu (the allow options
+  // after the primary, in order) and the deny buttons, each as a mark. The primary has no key, so it is derived: only when
+  // the first option is the approval's single allow_once and every option kind is known. null when not derivable
+  function panelLayout(approval) {
+    const options = approval?.serverPresentation?.decisionOptions;
+    if (!Array.isArray(options) || !options.length) return null;
+    if (!options.every(o => o && typeof o === 'object' && (ALLOW_KINDS.includes(o.kind) || DENY_KINDS.includes(o.kind)))) return null;
+    const allow = options.filter(o => ALLOW_KINDS.includes(o.kind));
+    if (options[0].kind !== 'allow_once' || allow.filter(o => o.kind === 'allow_once').length !== 1) return null;
+    return { primary: markOf(options[0]), menu: allow.slice(1).map(markOf), deny: options.filter(o => DENY_KINDS.includes(o.kind)).map(markOf) };
+  }
+
+  // The menu option for a parsed compact-allow key: looked up by kind among the menu options; n must point at an option of
+  // that kind, and options sharing the kind must carry the same mark, otherwise the item is ambiguous (null)
+  function menuMark(layout, m) {
+    const n = Number(m[2]), kind = m[3];
+    const same = layout.menu.filter(o => o.kind === kind);
+    if (!same.length || layout.menu[n]?.kind !== kind || !sameMarks(same)) return null;
+    return same[0];
+  }
+
+  // The [role=menuitem] elements of every "more allow options" menu the node's triggers control; the menu sits in a portal
+  function menuItemsOf(menus) {
+    const doc = typeof document === 'undefined' ? null : document;
+    return menus.flatMap(menu => {
+      const id = menu.getAttribute('aria-controls');
+      const list = id && doc ? doc.getElementById(id) : null;
+      return list ? [...list.querySelectorAll(MENU_ITEM_SELECTOR)] : [];
+    });
+  }
+
+  // The panel copy of one approval, read in one pass like optionMarks. Sources are the card's approval, the nearest approval
+  // of every button and open menu item, and the pending entry; each must give the same derivable layout, and `[]` or a
+  // different layout from any of them vetoes the card. 'clean' needs card-side data, exactly one keyless primary under this
+  // approval, at least one compact deny key of this approval mapping to a deny option, no cta key, and every open menu item
+  // keyed to this approval. Then the primary takes the layout's primary mark, keyed denies theirs, and each menu item the
+  // option its key names. Anything else is 'anomalous' with no marks; no source with data is '' (content.js clicks nothing)
+  function panelMarks(approval, buttons, items, walk = newWalk(), pendingById = () => null) {
+    const id = approval?.approvalId;
+    const none = { state: '', missing: true, marks: buttons.map(() => null), itemMarks: items.map(() => null) };
+    const readOf = ({ fiber }) => {
+      const key = decisionKeyOf(fiber, walk, PANEL_KEY_HINT);
+      return { key, own: key === undefined ? null : approvalsOfFiber(fiber, walk) };
+    };
+    const reads = buttons.map(readOf);
+    const itemReads = items.map(readOf);
+    // A node without decision buttons (the menu trigger itself, say) is not a panel copy
+    if (!buttons.length && !items.length) return none;
+    const cached = pendingById(id);
+    const owned = [...reads, ...itemReads].flatMap(r => r.own || []);
+    const cardSide = [...new Set([approval, ...owned])].filter(a => a?.approvalId === id && hasData(a));
+    const sources = [...cardSide, ...(hasData(cached) ? [cached] : [])];
+    if (!sources.length) return none;
+    const layouts = sources.map(panelLayout);
+    let anomalous = !cardSide.length || layouts.some(l => !l) || !sameMarks(layouts);
+    const layout = anomalous ? null : layouts[0];
+    const ownedHere = own => !!own && own.length === 1 && own[0].approvalId === id;
+    let primaries = 0, denies = 0;
+    const marks = reads.map(({ key, own }, i) => {
+      if (!own || own.some(a => a.approvalId !== id)) {
+        anomalous = true;
+        return null;
+      }
+      if (key === null) {
+        if (!buttons[i].primary) return null;
+        primaries++;
+        if (!ownedHere(own)) anomalous = true;
+        return 'primary';
+      }
+      const m = key.match(COMPACT_DENY_RE);
+      const mark = m && m[1] === id && ownedHere(own) && layout ? layout.deny[Number(m[2])] : null;
+      if (!mark || mark.kind !== m[3]) {
+        anomalous = true;
+        return null;
+      }
+      denies++;
+      return mark;
+    });
+    const itemMarks = itemReads.map(({ key, own }) => {
+      const m = typeof key === 'string' ? key.match(COMPACT_ALLOW_RE) : null;
+      // An item whose own approval is out of reach (the portal) is tied to the card by the id in its key
+      const mark = m && m[1] === id && own && own.every(a => a.approvalId === id) && layout ? menuMark(layout, m) : null;
+      if (!mark) anomalous = true;
+      return mark;
+    });
+    if (primaries !== 1 || !denies) anomalous = true;
+    if (anomalous) return { state: 'anomalous', missing: true, marks: buttons.map(() => null), itemMarks: items.map(() => null) };
+    return { state: 'clean', missing: false, marks: marks.map(m => (m === 'primary' ? layout.primary : m)), itemMarks };
+  }
+
   function setAttr(el, name, value) {
     if (!value) el.removeAttribute(name);
     else if (el.getAttribute(name) !== value) el.setAttribute(name, value);
@@ -205,15 +305,32 @@
     return !!el.closest(CHAT_CARD_SELECTOR) && !el.closest(BACKGROUND_SELECTOR);
   }
 
-  // Marks the decision buttons of a chat-surface card or combined-card item from the same walk as the item itself. Other
-  // surfaces get no state, and a combined card holding several approvals leaves its buttons to its items
+  function onPanelCard(el) {
+    return !!el.closest(PANEL_CARD_SELECTOR) && !el.closest(BACKGROUND_SELECTOR);
+  }
+
+  // A menu item gets its option and the approval id it was read for, or nothing
+  function writeItem(item, mark, id) {
+    writeOption(item, mark);
+    setAttr(item, ID_ATTR, mark ? id : '');
+  }
+
+  // Marks the decision buttons of a chat-surface or panel card or combined-card item from the same walk as the item itself,
+  // and on the panel the items of its open "more allow options" menu. Other surfaces get no state, and a combined card
+  // holding several approvals leaves its buttons to its items
   function markOptions(el, approvals, walk, pendingById) {
-    const buttons = [...el.querySelectorAll('button')].filter(b => !b.matches(MENU_SELECTOR));
+    const all = [...el.querySelectorAll('button')];
+    const buttons = all.filter(b => !b.matches(MENU_SELECTOR));
+    const panel = onPanelCard(el);
+    const items = panel ? menuItemsOf(all.filter(b => b.matches(MENU_SELECTOR))) : [];
     let result;
-    if (!onChatCard(el)) {
+    if (!onChatCard(el) && !panel) {
       result = { state: '', missing: false, marks: buttons.map(() => null) };
     } else if (approvals?.length > 1) {
       result = { state: '', missing: approvals.some(a => !hasData(a)), marks: null };
+    } else if (approvals?.length === 1 && panel) {
+      const read = b => ({ fiber: fiberOf(b), primary: b.getAttribute(PRIMARY_ATTR) === 'true' });
+      result = panelMarks(approvals[0], buttons.map(read), items.map(read), walk, pendingById);
     } else if (approvals?.length === 1) {
       result = optionMarks(approvals[0], buttons.map(b => ({ fiber: fiberOf(b) })), walk, pendingById);
     } else {
@@ -221,12 +338,19 @@
       result = { state: '', missing: !!approvals || !fiberOf(el), marks: buttons.map(() => null) };
     }
     if (result.marks) buttons.forEach((b, i) => writeOption(b, result.marks[i]));
+    if (result.marks) items.forEach((item, i) => writeItem(item, result.itemMarks?.[i], approvals?.[0]?.approvalId));
     setAttr(el, STATE_ATTR, result.state);
     setAttr(el, DATA_PATH_ATTR, result.missing ? 'missing' : '');
+    return result.marks ? items : [];
   }
 
   // Unknown removes every attribute. Returns whether the node got a verified answer from approval data
-  function markItem(el, walk = newWalk(), pendingById = pendingLookup()) {
+  function markItem(el, walk, pendingById) {
+    return readItem(el, walk, pendingById).found;
+  }
+
+  // markItem, also returning the open menu items it marked
+  function readItem(el, walk = newWalk(), pendingById = pendingLookup()) {
     let approvals = null, marks = null;
     try {
       approvals = approvalsOfFiber(fiberOf(el), walk);
@@ -240,17 +364,25 @@
     setAttr(el, 'data-maa-site', marks?.site);
     setAttr(el, 'data-maa-host', marks?.host);
     setAttr(el, 'data-maa-purchase', marks?.purchase ? '1' : '');
+    let items = [];
     try {
-      markOptions(el, approvals, walk, pendingById);
+      items = markOptions(el, approvals, walk, pendingById);
     } catch (err) {
       console.warn('[MAA] bridge option read failed', err);
-      // A failed read may have hidden data, so a chat card must not fall back to main's text rules
+      // A failed read may have hidden data, so a chat card must not fall back to main's text rules, and no panel button or
+      // menu item keeps an option
       for (const b of el.querySelectorAll('button')) writeOption(b, null);
-      const chat = onChatCard(el);
-      setAttr(el, STATE_ATTR, chat ? 'anomalous' : '');
-      setAttr(el, DATA_PATH_ATTR, chat ? 'missing' : '');
+      try {
+        items = onPanelCard(el) ? menuItemsOf([...el.querySelectorAll(MENU_SELECTOR)]) : [];
+      } catch {
+        items = [];
+      }
+      for (const item of items) writeItem(item, null);
+      const read = onChatCard(el) || onPanelCard(el);
+      setAttr(el, STATE_ATTR, read ? 'anomalous' : '');
+      setAttr(el, DATA_PATH_ATTR, read ? 'missing' : '');
     }
-    return !!marks?.found;
+    return { found: !!marks?.found, items };
   }
 
   function markItems() {
@@ -274,10 +406,19 @@
     if (!(el instanceof Element)) return;
     el.removeAttribute(MARKED_ATTR);
     try {
-      if (markItem(el)) el.setAttribute(MARKED_ATTR, el.getAttribute(MARK_REQUEST_ATTR) || '');
+      answerMark(el);
     } catch (err) {
       console.warn('[MAA] bridge mark failed', err);
     }
+  }
+
+  // The open menu items that carry an option get the same token, proving this run read them too
+  function answerMark(el, walk, pendingById) {
+    const token = el.getAttribute(MARK_REQUEST_ATTR) || '';
+    const { found, items } = readItem(el, walk, pendingById);
+    for (const item of items) setAttr(item, MARKED_ATTR, found && item.hasAttribute(ID_ATTR) ? token : '');
+    if (found) el.setAttribute(MARKED_ATTR, token);
+    return found;
   }
 
   // muse 用 react-query，從最上層的 Provider 拿到 QueryClient，物件不會換，找到一次就好
@@ -328,7 +469,7 @@
 
   // Loaded from node tests: export the predicate without touching the DOM
   if (typeof window === 'undefined') {
-    module.exports = { isPurchaseApproval, marksFor, optionMarks, markItem };
+    module.exports = { isPurchaseApproval, marksFor, optionMarks, panelMarks, markItem, answerMark };
     return;
   }
 

@@ -513,22 +513,28 @@ test('an option read that throws leaves the card anomalous, never on main\'s tex
   assert.deepEqual(buttons.map(b => b.attrs['data-maa-option-kind']), ['allow_once', 'allow_always', 'deny']);
 });
 
-// Scope cut: the approvals panel is never read from data, so it keeps main's text rules whatever its buttons carry
-test('a panel-surface card gets no state and no option marks, even with data, cta keys or a failed read', () => {
+// The approvals panel is read from its compact layout: a keyless primary and compact deny keys. cta keys are not that layout
+test('a panel-surface card is read from its compact layout; cta keys or a failed read leave it anomalous', () => {
   const options = [ONCE, BROAD, DENY];
   const appr = approval('appr-test-70', options);
-  for (const keys of [keysFor('appr-test-70', options), [null, 'appr-test-70-compact-deny-0-deny']]) {
+  const cases = [
+    [[null, 'appr-test-70-compact-deny-0-deny'], 'clean', ['allow_once', 'deny']],
+    [keysFor('appr-test-70', [ONCE, DENY]), 'anomalous', [undefined, undefined]],
+  ];
+  for (const [keys, state, kinds] of cases) {
     const { hosts, row } = cardTree(appr, keys);
     const buttons = hosts.map(host => fakeEl(host));
+    buttons[0].attrs['data-hatch-approval-primary-action'] = 'true';
     const el = fakeEl(row, { buttons, surface: 'panel' });
     markItem(el, undefined, pendingOf(appr));
     assert.equal(el.attrs['data-maa-approval-id'], 'appr-test-70');
-    assert.deepEqual([el.attrs['data-maa-state'], el.attrs['data-maa-data-path']], [undefined, undefined], JSON.stringify(keys));
-    for (const b of buttons) assert.equal(b.attrs['data-maa-option-kind'], undefined);
+    assert.equal(el.attrs['data-maa-state'], state, JSON.stringify(keys));
+    assert.deepEqual(buttons.map(b => b.attrs['data-maa-option-kind']), kinds, JSON.stringify(keys));
     for (const b of buttons) b.matches = sel => { if (sel.includes('haspopup')) throw new Error('boom'); return false; };
     const warn = console.warn;
     console.warn = () => {};
     try { markItem(el, undefined, pendingOf(appr)); } finally { console.warn = warn; }
-    assert.equal(el.attrs['data-maa-state'], undefined);
+    assert.equal(el.attrs['data-maa-state'], 'anomalous');
+    for (const b of buttons) assert.equal(b.attrs['data-maa-option-kind'], undefined);
   }
 });
