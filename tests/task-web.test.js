@@ -10,11 +10,11 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const AAM = require('../shared.js');
-const { markItem } = require('../bridge.js');
+const { markItem, answerGate } = require('../bridge.js');
 
 const ROOT = path.join(__dirname, '..');
 const read = file => fs.readFileSync(path.join(ROOT, file), 'utf8');
-const HEAD_SOURCES = ['shared.js', 'guard.js', 'content.js'].map(read);
+const HEAD_SOURCES = ['shared.js', 'guard.js', 'gate.js', 'content.js'].map(read);
 const MAIN_COMMIT = 'e17f0e2';
 const show = (rev, files) => {
   try {
@@ -26,7 +26,6 @@ const show = (rev, files) => {
 // 1.4.0 had no guard.js; its content.js holds the trust decision
 const V140 = show('v1.4.0', ['shared.js', 'content.js']);
 const MAIN = show(MAIN_COMMIT, ['shared.js', 'guard.js', 'content.js']);
-const MAIN_BRIDGE = show(MAIN_COMMIT, ['bridge.js']);
 
 function parseCompound(sel) {
   const parts = [];
@@ -257,10 +256,10 @@ function combinedCard(approvals) {
   return { card, items, buttons: items.flatMap(i => i.buttons) };
 }
 
-// Runs bridge.js's markItem as its maa-mark listener and periodic pass do. onMark runs first on each request and may
-// change the data, or return false to leave the request unanswered while the old attributes stay
-function realBridge(pending, onMark = () => {}, mark = markItem) {
-  const markItem = mark;
+// Runs bridge.js's markItem as its maa-mark listener and periodic pass do, and its gate read as its maa-gate listener does.
+// onMark runs first on each request and may change the data, or return false to leave the request unanswered while the old
+// attributes stay
+function realBridge(pending, onMark = () => {}) {
   const pendingById = id => pending.find(a => a.approvalId === id) || null;
   for (const el of doc.querySelectorAll('[data-testid="hatch-inline-approval-card"], [aria-expanded]')) markItem(el, undefined, pendingById);
   doc.addEventListener('maa-mark', e => {
@@ -269,24 +268,20 @@ function realBridge(pending, onMark = () => {}, mark = markItem) {
     if (onMark(el) === false) return;
     if (markItem(el, undefined, pendingById)) el.setAttribute('data-maa-marked', el.getAttribute('data-maa-mark-request') || '');
   });
+  doc.addEventListener('maa-gate', e => {
+    e.target.removeAttribute('data-maa-gate-marked');
+    if (onMark(e.target) === false) return;
+    answerGate(e.target, undefined, pendingById);
+  });
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const quiet = fn => { const warn = console.warn; console.warn = () => {}; try { return fn(); } finally { console.warn = warn; } };
 
-// Each version runs with its own bridge.js where it matters: main's panel copy was never read from data
-function bridgeOf(source) {
-  const ctx = { module: { exports: {} }, console };
-  vm.createContext(ctx);
-  vm.runInContext(source, ctx);
-  return ctx.module.exports.markItem;
-}
-const MAIN_MARK = MAIN_BRIDGE && bridgeOf(MAIN_BRIDGE[0]);
-
 async function run(build, sync, sources, { onMark, local } = {}) {
   makeDocument();
   const fixture = build();
-  quiet(() => realBridge(fixture.pending || [fixture.approval || grantApproval()], onMark, sources === MAIN ? MAIN_MARK : markItem));
+  quiet(() => realBridge(fixture.pending || [fixture.approval || grantApproval()], onMark));
   const env = loadContent(sync, sources, local);
   env.ctx.scan();
   await tick();

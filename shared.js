@@ -90,33 +90,9 @@ const AAM = (() => {
     return grants.length === 1 && buttons.every(b => grants.includes(b) || optionRole(b) === 'deny');
   }
 
-  // The approvals panel copy: a button may be clicked only where 1.6.0's text rules pick it and the data, read 'clean', gives
-  // it the same role. always and once are those confirmed buttons; panel keeps 1.6.0's own pick, so clickTarget can refuse
-  // whatever 1.6.0 would have clicked instead. Without a clean read nothing is confirmed. null when neither pick has anything
-  function pickPanelButtons(candidates, state = '') {
-    const text = pickAllowButtons(candidates, '');
-    const data = state === 'clean' ? pickAllowButtons(candidates, 'clean') : null;
-    if (!text && !state) return null;
-    const always = text?.always && data?.always === text.always ? text.always : null;
-    const once = text?.once && data?.once === text.once ? text.once : null;
-    return { always, once, data: true, state: state || 'unread', panel: { always: text?.always || null, once: text?.once || null } };
-  }
-
-  // The button 1.6.0 would click for the setting: on the panel its text pick, elsewhere the same as clickTarget
-  function legacyTarget(buttons, preferAlways) {
-    if (!buttons?.panel) return clickTarget(buttons, preferAlways);
-    const { always, once } = buttons.panel;
-    return preferAlways ? always || once : once || always;
-  }
-
-  // The button to click for the setting. Once data has been read, "once" never falls back to an always button. On the panel
-  // it is 1.6.0's target, only when confirmed in that role
+  // The button to click for the setting. Once data has been read, "once" never falls back to an always button
   function clickTarget(buttons, preferAlways) {
     if (!buttons) return null;
-    if (buttons.panel) {
-      const target = legacyTarget(buttons, preferAlways);
-      return target && (target === buttons.once || (preferAlways && target === buttons.always)) ? target : null;
-    }
     if (preferAlways) return buttons.always || buttons.once;
     return buttons.once || (buttons.data ? null : buttons.always);
   }
@@ -389,7 +365,7 @@ const AAM = (() => {
     return cur[0] !== prev[0] || cur[1] !== prev[1];
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, pickPanelButtons, takesTextRules, clickTarget, legacyTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;

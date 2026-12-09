@@ -13,8 +13,9 @@ const AAG = require('../guard.js');
 
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const CONTENT = read('content.js');
-// The last release, to check that the panel surface never clicks more than there
-const MAIN_COMMIT = 'v1.6.0';
+const GATE = read('gate.js');
+// main before this change, to check that the panel surface still behaves exactly as there
+const MAIN_COMMIT = '3720d1f';
 function mainSources() {
   try {
     const show = file => execFileSync('git', ['show', `${MAIN_COMMIT}:${file}`], { cwd: path.join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
@@ -132,18 +133,26 @@ function loadContent(sync = {}, sources = null) {
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
   };
   vm.createContext(ctx);
-  for (const source of sources || [CONTENT]) vm.runInContext(source, ctx);
+  for (const source of sources || [GATE, CONTENT]) vm.runInContext(source, ctx);
   return { ctx, reports, store, pending: () => Array.from(reports.filter(r => r.type === 'pending').at(-1)?.items || [], i => i.key) };
 }
 
 // Stand-in for bridge.js: answers maa-mark for cards holding an approval id. onMark may change attributes first, or return
-// false to leave the request unanswered while the old attributes stay
+// false to leave the request unanswered while the old attributes stay. The gate's read (maa-gate) of a panel card repeats
+// what the card's own attributes say: its id, policy and state, and each button's option
 function fakeBridge(onMark = () => {}) {
   doc.addEventListener('maa-mark', e => {
     const el = e.target;
     el.removeAttribute('data-maa-marked');
     if (onMark(el) === false) return;
     if (el.hasAttribute('data-maa-approval-id')) el.setAttribute('data-maa-marked', el.getAttribute('data-maa-mark-request'));
+  });
+  doc.addEventListener('maa-gate', e => {
+    const el = e.target;
+    const copy = (from, to, names) => names.forEach(([a, b]) => (from.hasAttribute(a) ? to.setAttribute(b, from.getAttribute(a)) : to.removeAttribute(b)));
+    copy(el, el, [['data-maa-approval-id', 'data-maa-gate-id'], ['data-maa-policy', 'data-maa-gate-policy'], ['data-maa-state', 'data-maa-gate-state']]);
+    for (const b of el.querySelectorAll('button')) copy(b, b, [['data-maa-option-kind', 'data-maa-gate-kind'], ['data-maa-label-kind', 'data-maa-gate-label-kind'], ['data-maa-scope', 'data-maa-gate-scope']]);
+    el.setAttribute('data-maa-gate-marked', el.getAttribute('data-maa-gate-request'));
   });
 }
 
@@ -342,8 +351,9 @@ test('without data, the pre-click check is main\'s: a menu item is clicked thoug
   }
 });
 
-// A panel card bridge.js gave no state is left for the user: it clicks nothing where 1.6.0 clicked by text, and waits instead
-test('a panel card without a data read clicks nothing and is listed as waiting', { skip: !mainSources() && `${MAIN_COMMIT} is not in this clone` }, async () => {
+// The panel is gated: a panel card the gate cannot read (no state from bridge.js) clicks nothing, and every other piece of
+// state is what 1.6.0 leaves after its click, so the Waiting list is the same. With the gate let through it clicks as 1.6.0
+test('a panel card the gate cannot read clicks nothing and is otherwise accounted as on 1.6.0', { skip: !mainSources() && `${MAIN_COMMIT} is not in this clone` }, async () => {
   const fixtures = {
     'always item in the menu': {},
     'no always item in the menu': { itemText: 'Allow once' },
@@ -362,17 +372,17 @@ test('a panel card without a data read clicks nothing and is listed as waiting',
     return { clicks: [primary.clicks, deny.clicks, item.clicks], pending: pending() };
   };
   const main = mainSources();
+  const passing = [read('shared.js'), read('guard.js'), 'const AAC = { allows: () => true, noteList() {} };', CONTENT];
   for (const [name, spec] of Object.entries(fixtures)) {
     for (const [mode, sync] of Object.entries(settings)) {
-      const before = await run(spec, sync, main);
+      const expected = await run(spec, sync, main);
       const after = await run(spec, sync, null);
       assert.deepEqual(after.clicks, [0, 0, 0], `${name}, ${mode}`);
-      // A card 1.6.0 clicked is waiting now; the others are listed exactly as there
-      const expected = before.clicks.some(Boolean) ? [...new Set([...before.pending, 'example.com|'])] : before.pending;
-      assert.deepEqual(after.pending, expected, `${name}, ${mode}`);
+      assert.deepEqual(after.pending, expected.pending, `${name}, ${mode}`);
+      assert.deepEqual(await run(spec, sync, passing), expected, `${name}, ${mode}, gate passing`);
     }
   }
-  // A sanity check that the fixture exercises the menu at all on 1.6.0
+  // A sanity check that the fixture exercises the menu at all
   assert.deepEqual((await run({}, { mode: 'all' }, main)).clicks, [0, 0, 1]);
 });
 

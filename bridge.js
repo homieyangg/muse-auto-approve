@@ -12,8 +12,9 @@
   const MARK_EVENT = 'maa-mark';
   const MARK_REQUEST_ATTR = 'data-maa-mark-request';
   const MARKED_ATTR = 'data-maa-marked';
+  // Only chat-surface cards are read from approval data; the approvals panel and its "more allow options" menu keep main's
+  // text rules
   const CHAT_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="chat"]`;
-  const PANEL_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="panel"]`;
   const BACKGROUND_SELECTOR = '[data-hatch-background-approval-surface="true"]';
   const MENU_SELECTOR = '[aria-haspopup="menu"]';
   // The decision key seen on the chat layout's button components a few fibers above each <button>:
@@ -21,6 +22,19 @@
   const DECISION_KEY_RE = /^(.+)-cta-(\d+)-([a-z_]+)$/;
   const DECISION_KEY_HINT = /-cta-/;
   const KEY_UP = 24;
+  const OPTION_ATTRS = { kind: 'data-maa-option-kind', labelKind: 'data-maa-label-kind', scope: 'data-maa-scope' };
+  const DATA_PATH_ATTR = 'data-maa-data-path';
+  const STATE_ATTR = 'data-maa-state';
+  // The click gate's own read of an approvals panel card and its open "more allow options" menu, asked for by gate.js right
+  // before a click and answered under attribute names 1.6.0 never reads, with a token of its own
+  const GATE_EVENT = 'maa-gate';
+  const GATE_REQUEST_ATTR = 'data-maa-gate-request';
+  const GATE_MARKED_ATTR = 'data-maa-gate-marked';
+  const GATE_ID_ATTR = 'data-maa-gate-id';
+  const GATE_POLICY_ATTR = 'data-maa-gate-policy';
+  const GATE_STATE_ATTR = 'data-maa-gate-state';
+  const GATE_OPTION_ATTRS = { kind: 'data-maa-gate-kind', labelKind: 'data-maa-gate-label-kind', scope: 'data-maa-gate-scope' };
+  const PANEL_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="panel"]`;
   // The approvals panel's compact layout: `<id>-compact-deny-<i>-<kind>` two fibers above a deny button, and
   // `<id>-compact-allow-<n>-<kind>` about twelve fibers above each "more allow options" menu item, where n counts the allow
   // options after the panel's primary. The primary and the menu trigger have no key. Any other key on a panel card is not
@@ -31,10 +45,6 @@
   const MENU_ITEM_SELECTOR = '[role="menuitem"]';
   const ALLOW_KINDS = ['allow_once', 'allow_always'];
   const DENY_KINDS = ['deny', 'deny_always'];
-  const ID_ATTR = 'data-maa-approval-id';
-  const OPTION_ATTRS = { kind: 'data-maa-option-kind', labelKind: 'data-maa-label-kind', scope: 'data-maa-scope' };
-  const DATA_PATH_ATTR = 'data-maa-data-path';
-  const STATE_ATTR = 'data-maa-state';
   let timer = null;
   let queryClient = null;
 
@@ -264,7 +274,7 @@
   // mapping to a deny option, keyless menu triggers under this approval, no other key, and every open menu item keyed to
   // this approval with no other approval on its way. Then the primary takes the layout's primary mark, keyed denies theirs,
   // and each menu item the option its key names. Anything else is 'anomalous' with no marks; no source with data is ''
-  // (content.js clicks nothing)
+  // (the gate takes it as unread)
   function panelMarks(approval, buttons, items, walk = newWalk(), pendingById = () => null, triggers = []) {
     const id = approval?.approvalId;
     const none = { state: '', missing: true, marks: buttons.map(() => null), itemMarks: items.map(() => null) };
@@ -334,33 +344,15 @@
     return !!el.closest(CHAT_CARD_SELECTOR) && !el.closest(BACKGROUND_SELECTOR);
   }
 
-  function onPanelCard(el) {
-    return !!el.closest(PANEL_CARD_SELECTOR) && !el.closest(BACKGROUND_SELECTOR);
-  }
-
-  // A menu item gets its option and the approval id it was read for, or nothing
-  function writeItem(item, mark, id) {
-    writeOption(item, mark);
-    setAttr(item, ID_ATTR, mark ? id : '');
-  }
-
-  // Marks the decision buttons of a chat-surface or panel card or combined-card item from the same walk as the item itself,
-  // and on the panel the items of its open "more allow options" menu. Other surfaces get no state, and a combined card
-  // holding several approvals leaves its buttons to its items
+  // Marks the decision buttons of a chat-surface card or combined-card item from the same walk as the item itself. Other
+  // surfaces get no state, and a combined card holding several approvals leaves its buttons to its items
   function markOptions(el, approvals, walk, pendingById) {
-    const all = [...el.querySelectorAll('button')];
-    const buttons = all.filter(b => !b.matches(MENU_SELECTOR));
-    const triggers = all.filter(b => b.matches(MENU_SELECTOR));
-    const panel = onPanelCard(el);
-    const items = panel ? menuItemsOf(triggers) : [];
+    const buttons = [...el.querySelectorAll('button')].filter(b => !b.matches(MENU_SELECTOR));
     let result;
-    if (!onChatCard(el) && !panel) {
+    if (!onChatCard(el)) {
       result = { state: '', missing: false, marks: buttons.map(() => null) };
     } else if (approvals?.length > 1) {
       result = { state: '', missing: approvals.some(a => !hasData(a)), marks: null };
-    } else if (approvals?.length === 1 && panel) {
-      const read = b => ({ fiber: fiberOf(b), primary: b.getAttribute(PRIMARY_ATTR) === 'true' });
-      result = panelMarks(approvals[0], buttons.map(read), items.map(read), walk, pendingById, triggers.map(read));
     } else if (approvals?.length === 1) {
       result = optionMarks(approvals[0], buttons.map(b => ({ fiber: fiberOf(b) })), walk, pendingById);
     } else {
@@ -368,19 +360,12 @@
       result = { state: '', missing: !!approvals || !fiberOf(el), marks: buttons.map(() => null) };
     }
     if (result.marks) buttons.forEach((b, i) => writeOption(b, result.marks[i]));
-    if (result.marks) items.forEach((item, i) => writeItem(item, result.itemMarks?.[i], approvals?.[0]?.approvalId));
     setAttr(el, STATE_ATTR, result.state);
     setAttr(el, DATA_PATH_ATTR, result.missing ? 'missing' : '');
-    return result.marks ? items : [];
   }
 
   // Unknown removes every attribute. Returns whether the node got a verified answer from approval data
-  function markItem(el, walk, pendingById) {
-    return readItem(el, walk, pendingById).found;
-  }
-
-  // markItem, also returning the open menu items it marked
-  function readItem(el, walk = newWalk(), pendingById = pendingLookup()) {
+  function markItem(el, walk = newWalk(), pendingById = pendingLookup()) {
     let approvals = null, marks = null;
     try {
       approvals = approvalsOfFiber(fiberOf(el), walk);
@@ -394,25 +379,17 @@
     setAttr(el, 'data-maa-site', marks?.site);
     setAttr(el, 'data-maa-host', marks?.host);
     setAttr(el, 'data-maa-purchase', marks?.purchase ? '1' : '');
-    let items = [];
     try {
-      items = markOptions(el, approvals, walk, pendingById);
+      markOptions(el, approvals, walk, pendingById);
     } catch (err) {
       console.warn('[MAA] bridge option read failed', err);
-      // A failed read may have hidden data, so a chat card must not fall back to main's text rules, and no panel button or
-      // menu item keeps an option
+      // A failed read may have hidden data, so a chat card must not fall back to main's text rules
       for (const b of el.querySelectorAll('button')) writeOption(b, null);
-      try {
-        items = onPanelCard(el) ? menuItemsOf([...el.querySelectorAll(MENU_SELECTOR)]) : [];
-      } catch {
-        items = [];
-      }
-      for (const item of items) writeItem(item, null);
-      const read = onChatCard(el) || onPanelCard(el);
-      setAttr(el, STATE_ATTR, read ? 'anomalous' : '');
-      setAttr(el, DATA_PATH_ATTR, read ? 'missing' : '');
+      const chat = onChatCard(el);
+      setAttr(el, STATE_ATTR, chat ? 'anomalous' : '');
+      setAttr(el, DATA_PATH_ATTR, chat ? 'missing' : '');
     }
-    return { found: !!marks?.found, items };
+    return !!marks?.found;
   }
 
   function markItems() {
@@ -436,19 +413,67 @@
     if (!(el instanceof Element)) return;
     el.removeAttribute(MARKED_ATTR);
     try {
-      answerMark(el);
+      if (markItem(el)) el.setAttribute(MARKED_ATTR, el.getAttribute(MARK_REQUEST_ATTR) || '');
     } catch (err) {
       console.warn('[MAA] bridge mark failed', err);
     }
   }
 
-  // The open menu items that carry an option get the same token, proving this run read them too
-  function answerMark(el, walk, pendingById) {
-    const token = el.getAttribute(MARK_REQUEST_ATTR) || '';
-    const { found, items } = readItem(el, walk, pendingById);
-    for (const item of items) setAttr(item, MARKED_ATTR, found && item.hasAttribute(ID_ATTR) ? token : '');
-    if (found) el.setAttribute(MARKED_ATTR, token);
-    return found;
+  function onPanelCard(el) {
+    return !!el.closest(PANEL_CARD_SELECTOR) && !el.closest(BACKGROUND_SELECTOR);
+  }
+
+  function writeGateOption(el, mark) {
+    for (const [field, name] of Object.entries(GATE_OPTION_ATTRS)) setAttr(el, name, mark?.[field]);
+  }
+
+  function clearGate(el) {
+    for (const name of [GATE_MARKED_ATTR, GATE_ID_ATTR, GATE_POLICY_ATTR, GATE_STATE_ATTR]) el.removeAttribute(name);
+    writeGateOption(el, null);
+  }
+
+  // The gate's read of one panel card, written only under the gate's attribute names: the approval id and policy, the
+  // panelMarks state, each decision button's option and each open menu item's option, id and token. Every gate attribute on
+  // the card, its buttons and its open menu items is cleared first, so nothing from an earlier read survives. Returns
+  // whether the card was read (the card then echoes the token); a node off the panel is never read
+  function answerGate(el, walk = newWalk(), pendingById = pendingLookup()) {
+    const token = el.getAttribute(GATE_REQUEST_ATTR) || '';
+    const triggers = [...el.querySelectorAll(MENU_SELECTOR)];
+    const buttons = [...el.querySelectorAll('button')].filter(b => !b.matches(MENU_SELECTOR));
+    const items = menuItemsOf(triggers);
+    for (const node of [el, ...triggers, ...buttons, ...items]) clearGate(node);
+    if (!onPanelCard(el)) return false;
+    const approvals = approvalsOfFiber(fiberOf(el), walk);
+    const one = approvals?.length === 1 ? approvals[0] : null;
+    if (one) {
+      const read = b => ({ fiber: fiberOf(b), primary: b.getAttribute(PRIMARY_ATTR) === 'true' });
+      const result = panelMarks(one, buttons.map(read), items.map(read), walk, pendingById, triggers.map(read));
+      setAttr(el, GATE_STATE_ATTR, result.state);
+      buttons.forEach((b, i) => writeGateOption(b, result.marks[i]));
+      items.forEach((item, i) => {
+        const mark = result.itemMarks[i];
+        writeGateOption(item, mark);
+        setAttr(item, GATE_ID_ATTR, mark ? one.approvalId : '');
+        setAttr(item, GATE_MARKED_ATTR, mark ? token : '');
+      });
+    }
+    setAttr(el, GATE_ID_ATTR, one?.approvalId);
+    setAttr(el, GATE_POLICY_ATTR, one?.policySubject);
+    el.setAttribute(GATE_MARKED_ATTR, token);
+    return true;
+  }
+
+  // gate.js asks right before a click, as content.js does for maa-mark; a read that throws leaves no token, which the gate
+  // takes as unread
+  function gateOnRequest(e) {
+    const el = e.target;
+    if (!(el instanceof Element)) return;
+    try {
+      answerGate(el);
+    } catch (err) {
+      el.removeAttribute(GATE_MARKED_ATTR);
+      console.warn('[MAA] bridge gate read failed', err);
+    }
   }
 
   // muse 用 react-query，從最上層的 Provider 拿到 QueryClient，物件不會換，找到一次就好
@@ -499,11 +524,12 @@
 
   // Loaded from node tests: export the predicate without touching the DOM
   if (typeof window === 'undefined') {
-    module.exports = { isPurchaseApproval, marksFor, optionMarks, panelMarks, markItem, answerMark };
+    module.exports = { isPurchaseApproval, marksFor, optionMarks, markItem, panelMarks, answerGate };
     return;
   }
 
   document.addEventListener(MARK_EVENT, markOnRequest, true);
+  document.addEventListener(GATE_EVENT, gateOnRequest, true);
   new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
   setInterval(update, 2000);
   schedule();
