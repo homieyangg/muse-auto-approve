@@ -1,28 +1,30 @@
+これは POGOmi3 によるフォークの日本語訳です（原文: homieyangg/muse-auto-approve）
+
 <p align="center">
-  <img src="icons/icon128.png" width="112" alt="Auto Approve for Muse icon">
+  <img src="icons/icon128.png" width="112" alt="Auto Approve for Muse のアイコン">
 </p>
 
 <h1 align="center">Auto Approve for Muse</h1>
 
 <p align="center">
-  <a href="https://chromewebstore.google.com/detail/hbcimibdadjhancbpjibbhnhlcflmoii"><img src="https://img.shields.io/chrome-web-store/v/hbcimibdadjhancbpjibbhnhlcflmoii?label=Chrome%20Web%20Store" alt="Chrome Web Store"></a>
+  <a href="https://chromewebstore.google.com/detail/hbcimibdadjhancbpjibbhnhlcflmoii"><img src="https://img.shields.io/chrome-web-store/v/hbcimibdadjhancbpjibbhnhlcflmoii?label=Chrome%20Web%20Store" alt="Chrome ウェブストア"></a>
 </p>
 
-<p align="center"><a href="README.zh-TW.md">繁體中文</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
+<p align="center">日本語 · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/homieyangg/muse-auto-approve/blob/main/README.md">English（上流）</a></p>
 
-Auto Approve for Muse clicks Allow on muse.ai approval cards so tasks do not stall while you are away, scheduled tasks most of all. You can approve everything, or limit it to the sites, actions, and chats you trust.
+muse.ai のアシスタントが新しいサイトや重要なサイトを開こうとすると、承認カードが表示され、「許可」を押すまで待ちます。誰も操作しないとタスクはそのまま止まってしまい、スケジュールタスクでは特に頻繁に起こります。
 
-When a card offers "Always allow", the extension picks that so the same site stops asking.
+この Chrome 拡張機能が代わりに「許可」を押します。すべてを許可することも、信頼したサイト・アクション・チャットだけを許可することもできます。カードに「常に許可」があればそちらを選ぶので、同じサイトで何度も確認されません。
 
-> Unofficial tool, not affiliated with Meta or muse.ai. Source code: https://github.com/homieyangg/muse-auto-approve. Auto-approving skips the human check on what the assistant can access, so make sure you are fine with that.
+> 非公式ツールです。Meta や muse.ai とは関係ありません。ソースコード: https://github.com/homieyangg/muse-auto-approve 。自動許可はアシスタントがアクセスできるものに対する人の確認を省くため、リスクを理解したうえで使用してください。
 
-## Install
+## インストール
 
-Install from the [Chrome Web Store](https://chromewebstore.google.com/detail/hbcimibdadjhancbpjibbhnhlcflmoii) for automatic updates.
+[Chrome ウェブストア](https://chromewebstore.google.com/detail/hbcimibdadjhancbpjibbhnhlcflmoii)からインストールしてください。ストア版は自動で更新されます。
 
-If you prefer not to use the store, the script and manual steps below load the same extension from this repo. Pick one method. Installing both runs two copies on the same page.
+ストアを使わずに、このリポジトリからインストールすることもできます。下のインストールスクリプトか手動インストールのどちらか一方を使ってください。両方入れると同じページで2つのコピーが動きます。
 
-### Install script
+### インストールスクリプト
 
 macOS / Linux:
 
@@ -36,145 +38,144 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/homieyangg/muse-auto-approve/main/install.ps1 | iex
 ```
 
-The script downloads the latest release to `~/muse-auto-approve` (`%USERPROFILE%\muse-auto-approve` on Windows), opens `chrome://extensions`, and copies the folder path to your clipboard. Chrome blocks scripts from installing extensions directly, so complete steps 2 and 3 below and paste the path into the folder picker.
+スクリプトは最新リリースを `~/muse-auto-approve`（Windows では `%USERPROFILE%\muse-auto-approve`）にダウンロードし、`chrome://extensions` を開いてフォルダーのパスをクリップボードにコピーします。Chrome はスクリプトから拡張機能を直接インストールできないため、下の手動インストールの手順2と3は必要です。フォルダー選択が開いたら、参照する代わりにパスを貼り付けてください。
 
-Run the same command again to update. Your folder and settings stay intact. After updating, click the reload icon on the extension card in `chrome://extensions`.
+同じコマンドをもう一度実行すると更新できます。フォルダーは同じなので設定は保持されます。更新後は `chrome://extensions` の拡張機能カードの再読み込みアイコンを押してください。
 
-### Manual install
+### 手動インストール
 
-1. Clone or download this repo. If you download the ZIP, unzip it first.
-2. Open `chrome://extensions` and turn on Developer mode in the top right corner.
+1. このリポジトリを clone するか、ZIP をダウンロードして展開します。
+2. `chrome://extensions` を開き、右上のデベロッパーモードをオンにします。
 
-   <img src="docs/images/install-developer-mode.png" width="720" alt="Developer mode toggle on the Extensions page">
+   <img src="docs/images/install-developer-mode.png" width="720" alt="拡張機能ページのデベロッパーモード">
 
-3. Click "Load unpacked" and select the folder containing `manifest.json`. Auto Approve for Muse will appear in the list.
+3. 「パッケージ化されていない拡張機能を読み込む」を押し、`manifest.json` があるフォルダーを選びます。Auto Approve for Muse が一覧に表示されます。
 
-   <img src="docs/images/install-load-unpacked.png" width="720" alt="Load unpacked button and the loaded extension">
+   <img src="docs/images/install-load-unpacked.png" width="720" alt="拡張機能を読み込むボタンと読み込まれた拡張機能">
 
-4. Reload any open muse.ai tabs, then click the toolbar icon to verify it is on. If it is hidden, open the puzzle piece icon and pin it.
+4. 開いている muse.ai のタブを再読み込みし、ツールバーの拡張機能アイコンを押してオンになっていることを確認します。アイコンがツールバーにない場合は、パズルピースのアイコンからピン留めしてください。
 
-   <img src="docs/images/popup.png" width="300" alt="Extension popup">
+   <img src="docs/images/popup.png" width="300" alt="拡張機能のポップアップ">
 
-The interface supports English, Traditional Chinese, Simplified Chinese, and Japanese, following your browser language by default (changeable in Settings). Approval cards on English, Traditional Chinese, and Japanese muse.ai accounts are supported.
+画面は英語・繁体字中国語・簡体字中国語・日本語に対応し、既定ではブラウザの言語に従います。設定ページで変更できます。
 
-## Modes and trusted rules
+## 信頼するサイトとチャット
 
-After install, a welcome page asks which mode to use:
+インストール後、ウェルカムページで動かし方を選びます。「信頼したものだけ」がおすすめです。「すべて許可」はバージョン 1.0 のようにすべてのカードを押します。1.0 から更新した場合は、変更するまで「すべて許可」のままです。
 
-- **Only what I trust** (recommended): Unrecognized sites, actions, and chats wait for you.
-- **Allow everything**: Approves every website card, matching version 1.0. Upgrading from 1.0 keeps this mode until you change it.
+「信頼したものだけ」では、まだ信頼していないサイトのカードはそのまま残り、ツールバーのアイコンに赤い数字が表示されます。ポップアップを開いてリクエストを選び、どこまで信頼するかを決めます。
 
-In "Only what I trust", a waiting card adds a red number to the toolbar icon. Open the popup, click the request, and choose how far to trust it:
+<img src="docs/images/popup-pending.png" width="300" alt="判断待ちのリクエスト">
 
-<img src="docs/images/popup-pending.png" width="300" alt="A request waiting for a decision">
+- このサイトを、すべてのチャットから
+- このサイトを、このチャットからのみ
+- このチャットのすべて。投稿やメッセージも含め、そのチャットが求めるものはすべて許可されます（購入・決済は除く）。確実なスケジュールタスクにだけ使ってください。
+- 今回だけ。何も記憶しません
 
-- This site, from any chat
-- This site, only from this chat
-- Everything from this chat: approves every request from that chat, including posts and messages (except checkouts and purchases). Save this for scheduled tasks you are sure about.
-- Just this once, without saving
+カードはすぐに押され、以後は条件に合うカードが確認なしで許可されます。信頼したチャットからのカード、またはサイト・アクションが信頼されていて、チャット制限がないか、制限されたチャットの1つからのカードが許可されます。
 
-The card is clicked immediately, and matching cards are approved automatically from then on. A card matches when it comes from a trusted chat, or when its site or action is trusted with either no chat limit or a matching chat limit.
+カードによってはウェブサイトを開くものではなく、Threads への投稿やメッセージ送信など、Ren に何かを依頼するものがあります。その場合はポップアップに「このサイト」ではなく「このアクション」が表示されます。拡張機能は muse がアクションに付ける権限種別（Gmail の送信など）を記憶するため、単体のカードでも複数の承認をまとめたカードでも同じアクションとして認識します。「すべて許可」は、設定 > 一般 > 詳細設定の「アクションを含める」をオンにしない限り、アクションカードを押しません。投稿やメッセージは取り消せないためです。
 
-**Action cards.** Some cards ask Ren to perform an action, such as posting to Threads or sending a message. The popup offers "This action" instead of "This site". The extension stores the permission type muse attaches to the action (for example, sending Gmail), so it matches both single and combined cards. "Allow everything" leaves action cards alone by default because posts and messages cannot be undone. To auto-approve them, turn on "Include actions" under Settings > General > Advanced.
+ブラウザのアップロードカード（「Ren にブラウザでこのファイルをアップロードさせますか？」）は、muse ではアップロード先のサイトに紐づきます。そのため拡張機能はそのサイトへのリクエストとして扱います。「すべて許可」では承認し、「このサイトへのアップロードを常に許可」を選びます。「信頼したものだけ」ではポップアップに「tumblr.com へのアップロード」と表示され、信頼してもそのサイトへのアップロードだけが対象です。サイトの閲覧を信頼しても、そのサイトへのアップロードは対象になりません。
 
-**Browser upload cards.** Cards like "Allow Ren to use Browser to upload this file?" are tied by muse to a destination site, so the extension treats them per site. "Allow everything" approves them with "Always allow uploads to this site". In "Only what I trust", the popup shows "Upload to tumblr.com", and trusting it only covers uploads to that site. Browsing trust does not cover uploads.
+サイトによってはアカウントごとにサブドメインが割り当てられます。たとえば Workday の求人応募は企業ごとに異なるホスト（`company.wd5.myworkdayjobs.com`）になるため、そのままでは毎回確認されます。設定 > アクションでアップロードルールのサイトを変更し、「サブドメインを含める」をオンにすると、`myworkdayjobs.com` の1つのルールで各社の Workday ホストへのアップロードをカバーできます。元のルールより広い範囲になるため、Ren にファイルをアップロードさせてよいサイトだけに使ってください。
 
-Some services assign each account its own subdomain, such as Workday (`company.wd5.myworkdayjobs.com`). In Settings > Actions, you can edit an upload rule's site and enable "Include subdomains" so one `myworkdayjobs.com` rule covers every company's Workday host. That scope is broader, so only use it for sites you are comfortable uploading to.
+チェックアウト・注文・購入のカードはお金を使うため、設定にかかわらず拡張機能が自動で許可することはありません。ポップアップでは「今回だけ」だけが選べます。
 
-**Checkouts and purchases.** Cards that spend money are never auto-approved, regardless of settings. The popup only offers "Just this once".
+ポップアップの最近のアクティビティと設定のアクティビティでは、次も確認が必要になるウェブサイト・アクション・アップロードのカードの最新の行に「信頼する」が表示され、「すべてのチャット」か「〈チャット〉からのみ」を選べます。ウェブサイトの行は「承認待ち」で同じ範囲を選んだときと同じルールを保存し、そのサイトを信頼します。アクションとアップロードの行はタイトルではなく権限タイプだけを保存します。以降、同じ権限タイプのカードはタイトルに関係なく許可され（アップロードはそのサイトへのものだけ。www の有無は区別しません）、「信頼するアクション」に「権限タイプ：…」と表示されます。チャットが不明な行は「すべてのチャット」だけです。チェックアウト・購入のカード、権限タイプがチェックアウト・購入のカードで見つかったことのある行、muse のデータで購入ではないと確認できなかったカード、muse の権限タイプがないアクションとアップロードの行、以前のバージョンで記録された行、承認待ちに一度も入らなかったカードや入った後に読み取った内容が変わったカード、アップロード先のサイトが分からないアップロードの行、ルールや「すべて許可」ですでに対象になっている行には表示されません。「元に戻す」でそのルールを元の状態に戻せます。次の行を信頼するか、ページを閉じるまで使えます。
 
-**Trust from recent activity.** In the popup's Recent activity and on the Activity page in Settings, the newest row of a website, action or upload card that would still stop and ask has a "Trust" button: pick "Any chat" or "Only <chat>". A website row saves the same rule as choosing that scope in "Waiting for you" and trusts that site. An action or upload row saves the permission type only, not the title: later cards with the same permission type are approved whatever their title (uploads only to that site, with or without www), and the rule shows as "Permission type: …" under Trusted actions. Rows from an unknown chat only offer "Any chat". The button is not shown on checkout and purchase rows, rows whose permission type was ever seen on a checkout or purchase card, rows where muse's data did not confirm the card is not a purchase, action and upload rows without muse's permission type, rows logged by earlier versions, rows of cards that never waited for you or read differently after they did, upload rows without a destination site, or rows that a rule or "Allow everything" already covers. "Undo" puts that one rule back the way it was, until you trust another row or close the page.
+チャットを信頼するには、muse のサイドチャットから選びます。muse でチャット一覧を一度開けば名前を記憶するので、入力する必要はありません。
 
-**Trusted chats and Settings.** Open your muse side chat list once and the extension remembers the chat names, so you can pick a chat without typing. Settings holds the full lists: restrict a site to certain chats, disable entries without deleting them, view the activity log, and export or import your settings.
+設定ページには完全なリストがあります。サイトを特定のチャットに限定したり、削除せずに一時的にオフにしたり、アクティビティログを確認したり、設定をエクスポート・インポートしたりできます。
 
-<img src="docs/images/options-sites.png" width="720" alt="Trusted sites in Settings">
+<img src="docs/images/options-sites.png" width="720" alt="設定の信頼するサイト">
 
-## Muse's own approval settings
+## Muse 側の承認設定と権限
 
-The extension doesn't change Muse's settings. Whether a card appears at all depends on Muse's own approval policy. Meta's help center describes these controls under Settings > Access permissions:
+この拡張機能は muse の設定を変更しません。カードが自動で押されるかどうかは、muse 側の承認ポリシーにも左右されます。Muse の公式ヘルプ（日本語版）では、\[設定\] → \[アクセス許可\] で次のように設定できると説明されています。
 
-- **Connectors**: "Ask for some actions" asks before every write action and important read actions. "Always ask" asks before every action.
-- **Default web access**: "Ask for some actions" asks when information may be shared or an unfamiliar site is visited. "Always ask" asks before any website is opened.
-- **Manage access permissions**: review or revoke per-connector permissions, approvals for artifacts and scheduled tasks, and the list of allowed websites.
+- **コネクタ**: \[Ask for some actions\] は、すべての書き込みアクションと重要な読み取りアクションの前に許可を求めます。\[常に確認\] は、すべてのアクションの前に許可を求めます。
+- **ウェブアクセスのデフォルト**: \[一部のアクションをリクエスト\] は、情報が共有される可能性があるときや見慣れないサイトへアクセスするときに許可を求めます。\[常に確認\] は、ウェブサイトへアクセスする前に許可を求めます。
+- **アクセス許可の管理**: コネクターごとの権限、アーティファクトと日時指定タスク、許可したウェブサイトを個別に確認・取り消しできます。
 
-Muse separates read actions (checking a calendar, reading email, listing GitHub issues) from write actions (sending a message, posting, buying). Depending on your settings, Muse may still ask for an important read action.
+Muse は読み取りアクション（カレンダーの確認、メールの読み取り、GitHub の issue 一覧取得など）と書き込みアクション（メッセージ送信、投稿、購入など）を区別し、設定に応じて重要な読み取りアクションでも承認を求めます。
 
-`List issues on GitHub` is a read action, but when Muse shows an approval card for it, the extension sees an action card rather than a website card. That means:
+GitHub コネクターの `List issues on GitHub` は読み取りアクションですが、Muse が承認カードを表示する場合、この拡張機能から見ると「アクションカード」です。つまりサイトを開くカードではないため、次の扱いになります。
 
-- **Only what I trust**: choose "This action" in the popup and cards with the same permission type are approved automatically.
-- **Allow everything**: action cards are not approved by default. Turn on "Include actions" under Settings > General > Advanced. Posts and messages can't be undone, so only turn it on if you need it.
-- **Checkout and purchase cards** are never approved automatically.
+- **「信頼したものだけ」**: ポップアップで「このアクション」を選ぶと、同じ権限種別のカードが自動で許可されます。
+- **「すべて許可」**: アクションカードは既定では自動許可されません。「設定 → 一般 → 詳細設定」の「アクションを含める」をオンにすると許可されます。投稿やメッセージは取り消せないため、必要な場合だけオンにしてください。
+- **購入・決済**: どの設定でも自動許可しません。
 
-To use the GitHub connector, connect GitHub in Muse and grant the read permissions there first. The extension doesn't do OAuth or grant permissions. If a card isn't approved automatically, the popup says why (action not included, purchase card, and so on).
+GitHub コネクターを使うには、先に Muse 側で GitHub を接続し、必要な読み取り権限を許可しておく必要があります。この拡張機能は OAuth の接続や権限付与は行いません。カードが自動で押されないときは、ポップアップに理由（アクションが対象外、購入カード、など）が表示されます。
 
-## What it clicks and what it skips
+## 承認カードの見つけ方
 
-- muse marks approval cards with `data-testid="hatch-inline-approval-card"`. The extension only clicks Allow or Always allow inside a marked card, leaving Allow buttons elsewhere on the page alone.
-- If that marker is ever removed, it falls back to finding Deny and Allow buttons in the same block, and only when the card text mentions a website, access, the browser, or permissions. Unrelated dialogs like delete confirmations are ignored.
-- Buttons on approval cards in the chat are identified from muse's approval data, not their text, so they work in any language. Always allow is only clicked when it covers one site, or is muse's plain always-allow option. Wider options, such as every action of a connector or all web access for a task, are never picked; the extension clicks Allow once instead, or nothing if there is no such button.
-- When a chat card's options are read but a button can't be matched to them (for example, it belongs to another approval), the extension only clicks the Allow once button the data confirms, never Always allow. Without that button it clicks nothing and lists the card as waiting. Once the data is read, "Just this once" or turning the Prefer "Always allow" setting off never clicks Always allow. Cards in the side panel, and cards whose approval data can't be read, are matched by button text as before; action-labeled buttons (such as "Send" and "Don't send") are then matched by the attribute muse sets on the primary button.
-- Combined cards ("Ren needs approval to continue") are approved one item at a time, waiting for the card to redraw between clicks.
-- A small in-page script reads each card's approval ID, permission type, upload destination, the approval's host field, button options, and the list of pending approvals from data already loaded on the muse page. Nothing leaves your browser. Approval IDs prevent clicking the same approval twice when it appears in both the side panel and the chat.
-- Approvals from another chat or a scheduled task appear as a banner with a Review button, which the extension clicks to open them. If the current chat has its own card waiting, muse hides that banner; when the extension sees pending approvals off-screen, it opens the Approvals tab in the side panel and expands matching items to approve them.
-- When "Always allow" sits inside the "More allow options" menu (side panel or combined cards), the extension opens the menu to click it. A chat card read from approval data never opens the menu; it clicks Allow once instead.
-- Cooldowns: it will not click the same card twice within 5 seconds, clicks Review at most once every 10 seconds, and leaves the same set of untrusted approvals alone for 10 minutes instead of reopening them repeatedly.
+- muse は承認カードに `data-testid="hatch-inline-approval-card"` を付けます。拡張機能はその印があるカードの中の「許可」「常に許可」だけを押すので、ページの他の場所にある許可ボタンは押しません。
+- muse がこの印を外した場合は、同じブロック内に拒否と許可のボタンがあり、カード本文がウェブサイト・アクセス・ブラウザ・権限・許可について言及しているときだけ押します。削除確認のような無関係なダイアログは対象外です。
+- チャット内の承認カードでは、ボタンは文字ではなく muse の承認データから判別するため、どの言語でも動作します。「常に許可」は対象が1つのサイトの場合か、muse の通常の常に許可オプションの場合だけ押します。コネクターのすべてのアクションや、タスクでのすべてのウェブアクセスのような範囲の広い選択肢は選ばず、代わりに「1回だけ許可」を押します。そのボタンがなければ何も押しません。
+- 選択肢は読み取れたものの対応付けられないボタンがある場合（別の承認のボタンが混ざっているなど）は、データで確認できた「1回だけ許可」だけを押し、「常に許可」は押しません。そのボタンがなければ何も押さず、判断待ちに残します。データを読み取れたカードでは、「今回だけ」を選んだときや「「常に許可」を優先」をオフにしたときに「常に許可」を押すことはありません。サイドパネルのカードと、承認データを読み取れないカードは、従来どおりボタンの文字で判別します。「このメールを送信」のようなカードはボタン自体がアクション名（「送信」「送信しない」）になっているため、その場合は muse が主ボタンに付ける属性から見つけます。
+- 複数の承認が1枚のカードにまとめられている場合（「Ren は続行するために承認が必要です」）は、1つずつ許可し、カードが描き直されるのを待ってから次を押します。
+- muse ページ内の小さなスクリプトが、各カードの承認 ID、権限種別、アップロード先、承認の host フィールド、ボタンの選択肢、保留中の承認一覧を読み取ります。これは muse ページがすでに持っているデータで、ブラウザ内に留まり、どこにも送信されません。承認 ID があるため、サイドパネルとチャットの両方に表示された承認を二重に押すことはありません。
+- 別のチャットやスケジュールタスクからの承認は「確認」ボタン付きのバナーとしてのみ表示され、拡張機能が「確認」を押して開きます。現在のチャットに独自のカードが待機している場合、muse はそのバナーを隠します。画面にない承認がある場合、拡張機能は代わりにサイドパネルの承認タブを開きます。このタブは承認を1つずつ展開するため、下のほうにある信頼済みの承認が先に展開されてから許可されます。
+- 「常に許可」が「その他の許可オプション」メニュー（サイドパネル、まとめカード）に隠れている場合、拡張機能はメニューを開いて押します。承認データを読み取れたチャット内のカードではメニューを開かず、「1回だけ許可」を押します。
+- 同じカードを5秒以内に2回押すことはなく、「確認」は10秒に1回までです。開いたカードが信頼されていない場合、同じ承認の組を10分間放置し、何度も開き直しません。
 
-Email, combined, side chat, scheduled task, and website cards have been tested on the live site in Traditional Chinese, English, and Simplified Chinese. Browser upload cards have been tested in Traditional Chinese and Japanese. Checkout cards have not been triggered for real; they are recognized from the checkout and payment fields in muse's approval data, which does not depend on language, with the card wording as a fallback. Japanese labels such as "許可する", "許可しない", "承認しない", "一度だけ許可", and "...を常に許可" are covered by automated tests.
+メール、まとめ、サイドチャット、スケジュールタスク、ウェブサイトのカードは、繁体字中国語・英語・簡体字中国語の実サイトでテスト済みです。ブラウザのアップロードカードは繁体字中国語と日本語でテスト済みです。チェックアウトカードは実際には発生させておらず、muse の承認データにあるチェックアウト・支払いの項目で判定しています。言語には左右されず、補助的にカードの文言も照合します。日本語の「許可する」「許可しない」「承認しない」「一度だけ許可」「…を常に許可」などの文言は自動テストで確認しています。
 
-## Limitations
+## 制限
 
-- A muse.ai tab must stay open. If you close it, nothing gets approved.
-- "Allow everything" approves every website card, including browser uploads, plus action cards if you turn that option on.
-- Actions match by muse's permission type. Rules saved by older versions only store the card title and pick up the permission type the next time that card appears. Trusting "post to Threads" covers every post, regardless of text or account.
-- Cards shown inside the chat that started the task often do not state which chat they came from, so "only from this chat" is not offered for them.
-- A muse.ai redesign can break matching, especially button labels, review banner markup, or page approval data. Without that data, it falls back to card text, which handles combined and duplicate cards less reliably. When a chat card stays unreadable, the popup shows a notice with a link to report it.
+- muse.ai のタブを開いたままにする必要があります。閉じると何も許可されません。
+- 「すべて許可」モードでは、すべてのウェブサイトカード（サイトへのブラウザアップロードを含む）を許可し、オンにしていればアクションカードも許可します。
+- アクションは muse の権限種別で照合します。古いバージョンで保存したルールはカードのタイトルだけを持ち、次にそのカードが表示されたときに権限種別を補います。「Threads への投稿」を信頼すると、文章やアカウントにかかわらずすべての投稿が対象になります。
+- タスクを開始したチャット内に表示されるカードは、どのチャットから来たかを示さないことが多く、「このチャットからのみ」の選択肢が出ません。
+- muse.ai のデザイン変更で照合が壊れることがあります。ボタンの文言、確認バナーのマークアップ、ページから読み取る承認データが特に変更されやすい部分です。データがない場合はカード本文によるフォールバックになり、まとめカードや重複カードの扱いは弱くなります。チャット内のカードが読み取れない状態が続くと、ポップアップに通知と報告リンクが表示されます。
 
-## Running it around the clock
+## 24時間動かす
 
-If your computer does not stay on, you can run Chromium with the extension loaded on a server. `deploy/compose.yml` uses [linuxserver/chromium](https://github.com/linuxserver/docker-chromium) and supports amd64 and arm64.
+パソコンを常時起動しない場合は、拡張機能を読み込んだ Chromium をサーバーで動かせます。`deploy/compose.yml` は [linuxserver/chromium](https://github.com/linuxserver/docker-chromium) を使い、amd64 と arm64 の両方で動作します。
 
 ```bash
 cd deploy
 docker compose up -d
 ```
 
-Sign in to muse.ai once through the web UI. The compose file binds it to `127.0.0.1:13000` on the server, so connect over an SSH tunnel:
+Web UI から一度 muse.ai にサインインする必要があります。compose ファイルはサーバーの `127.0.0.1:13000` にバインドするため、SSH トンネル経由で接続します。
 
 ```bash
 ssh -L 13000:127.0.0.1:13000 <your-server>
-# then open http://localhost:13000
+# その後 http://localhost:13000 を開く
 ```
 
-Once signed in, close the page and the SSH session. Chromium keeps running on the server, and your login persists in the `muse-browser-config` Docker volume.
+サインインしたらページと SSH セッションを閉じてかまいません。Chromium はサーバー上で動き続け、ログイン状態は Docker ボリューム `muse-browser-config` に保存されます。
 
-Keep in mind:
+注意点:
 
-- The web UI includes a terminal with passwordless sudo. Never expose the port to the internet.
-- Container Chromium defaults to English, and muse.ai follows the browser language. The compose file passes `--lang=zh-TW` because that UI was tested with the extension. After signing in, also set Chromium's language to the one you want (Traditional Chinese, English, or Japanese) and turn off page translation so translated labels do not break matching.
-- Streaming the web UI uses noticeable CPU. Close it when you are done.
-- Server Chromium is not signed in to Google, so trusted lists do not sync automatically. Export them from Settings > Backup in your local browser and import the file on the server.
-- After updating the extension, run `docker compose restart` to load the new version.
+- Web UI にはパスワードなしの sudo が使えるターミナルがあります。ポートをインターネットに公開しないでください。
+- コンテナ内の Chromium は既定で英語になり、muse.ai はブラウザの言語に従います。compose は動作確認済みの UI に合わせて `--lang=zh-TW` を渡しています。サインイン後は Chromium の言語を日本語に変え、ページ翻訳をオフにしてください。翻訳されたページは拡張機能が探すボタンの文言を変えてしまいます。
+- Web UI のストリーミングは CPU を多く使うため、使い終わったら閉じてください。
+- サーバー上の Chromium は Google にサインインしていないため、信頼リストは同期されません。自分のブラウザの設定 > バックアップからエクスポートし、サーバーでインポートしてください。
+- 拡張機能を更新したら `docker compose restart` を実行し、Chromium に新しいバージョンを読み込ませてください。
 
-## Privacy
+## プライバシー
 
-The extension has no server and makes no network requests of its own. Your mode and trusted lists are stored in `chrome.storage.sync`, so Chrome syncs them between browsers signed in to the same Google account. The activity log stays in `chrome.storage.local` on your computer. See [PRIVACY.md](PRIVACY.md) for details.
+拡張機能はサーバーを持たず、自分からネットワークリクエストを送りません。モードと信頼リストは `chrome.storage.sync` に保存され、同じ Google アカウントでサインインした Chrome 間で同期されます。アクティビティログは `chrome.storage.local` としてこのコンピューターに残ります。詳細は [PRIVACY.md](PRIVACY.md) を参照してください。
 
-## Testing
+## テスト
 
 ```bash
 node --test tests/*.test.js
 ```
 
-The tests cover approval-label matching in English, Traditional Chinese, Simplified Chinese, and Japanese, chat/purchase parsing, locale key parity, and the manifest message limits.
+英語・繁体字中国語・簡体字中国語・日本語の承認ボタン文言、チャット名と購入カードの判定、ロケールのキー一致、manifest のメッセージ長をテストします。
 
-## Packaging
+## パッケージング
 
 ```bash
 ./scripts/pack.sh
 ```
 
-This writes a Chrome Web Store zip to `dist/` containing only the files the extension needs.
+Chrome ウェブストア用の zip が `dist/` に出力されます。拡張機能に必要なファイルだけが含まれます。
 
-## License
+## ライセンス
 
 MIT

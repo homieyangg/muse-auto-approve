@@ -28,7 +28,7 @@ body { width: 360px; min-height: 480px; }
 .news li { margin: 1px 0; }
 .news li::marker { color: var(--muted); }
 .news-x { position: absolute; right: 8px; top: 6px; border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; }
-/* With a pending request the card collapses to one line so the popup stays under Chrome's 600px limit */
+/* 保留中のリクエストがある場合、カードは1行に折りたたまれ、ポップアップが Chrome の 600px 制限未満に収まる*/
 .news.mini { padding: 9px 36px 9px 12px; cursor: pointer; }
 .news.mini ul { display: none; }
 .news.mini .news-all { display: none; }

@@ -1,24 +1,24 @@
-# Chrome 網上應用程式商店上架資料
+# Chrome ウェブストア掲載資料
 
-上架前先跑 `./scripts/pack.sh`，上傳 `dist/muse-auto-approve-<version>.zip`。
+掲載前に `./scripts/pack.sh` を実行し、`dist/muse-auto-approve-<version>.zip` をアップロードする。
 
-1.1.0、1.2.0 都沒有新增權限（還是只有 `storage`），新加的背景 service worker、設定頁、歡迎頁都不需要額外權限。
+1.1.0、1.2.0 とも権限の追加はない（依然として `storage` のみ）。新しく加わった背景 service worker、設定ページ、ようこそページも追加の権限は不要。
 
-## 商店資訊
+## ストア情報
 
-- 名稱：Auto Approve for Muse（取自 manifest）
-- 摘要：取自 manifest 的 description
-- 類別：工具（Tools）
-- 語言：中文（繁體）／中文（简体）／English／日本語
-- 商店圖示：`icons/icon128.png`
-- 在地化螢幕截圖（中文）：`store/screenshot-1.png`、`store/screenshot-2.png`、`store/screenshot-3.png`（照順序上傳，舊的那張刪掉）
-- 在地化螢幕截圖（英文）：`store/screenshot-en-1.png`、`store/screenshot-en-2.png`、`store/screenshot-en-3.png`
-- 小型宣傳圖塊（440×280）：`store/promo-small.png`（中文）或 `store/promo-small-en.png`（英文）
-- 跑馬燈宣傳圖塊（1400×560）：`store/promo-marquee.png`（中文）或 `store/promo-marquee-en.png`（英文）
-- 宣傳圖塊屬於「通用資產」，所有語言共用一張，中英文擇一上傳。
-- 宣傳圖塊的背景插圖 `store/promo-bg.jpg` 是 codex 生成的（無文字），字和 icon 由 `store/promo.html` 疊上去（加 `&lang=en` 產生英文版）：`promo.html?t=small&bg=promo-bg.jpg`、`promo.html?t=marquee&bg=promo-bg.jpg&pos=center%2045%25`
-- 首頁網址：https://github.com/homieyangg/muse-auto-approve
-- 支援網址：https://github.com/homieyangg/muse-auto-approve/issues
+- 名前：Auto Approve for Muse（manifest から取得）
+- 概要：manifest の description から取得
+- カテゴリ：ツール（Tools）
+- 言語：中文（繁體）／中文（简体）／English／日本語
+- ストアアイコン：`icons/icon128.png`
+- ローカライズ版スクリーンショット（中国語）：`store/screenshot-1.png`、`store/screenshot-2.png`、`store/screenshot-3.png`（この順でアップロードし、古いものは削除）
+- ローカライズ版スクリーンショット（英語）：`store/screenshot-en-1.png`、`store/screenshot-en-2.png`、`store/screenshot-en-3.png`
+- 小さいプロモーションタイル（440×280）：`store/promo-small.png`（中国語）または `store/promo-small-en.png`（英語）
+- マーキープロモーションタイル（1400×560）：`store/promo-marquee.png`（中国語）または `store/promo-marquee-en.png`（英語）
+- プロモーションタイルは「共通アセット」で、全言語で1枚を共用する。中国語版か英語版のどちらか一方をアップロードする。
+- プロモーションタイルの背景イラスト `store/promo-bg.jpg` は codex が生成したもの（文字なし）。文字とアイコンは `store/promo.html` で重ねる（`&lang=en` を付けると英語版になる）：`promo.html?t=small&bg=promo-bg.jpg`、`promo.html?t=marquee&bg=promo-bg.jpg&pos=center%2045%25`
+- ホームページ URL：https://github.com/homieyangg/muse-auto-approve
+- サポート URL：https://github.com/homieyangg/muse-auto-approve/issues
 
 ### 說明（繁體中文）
 
@@ -136,16 +136,16 @@ muse.ai のアシスタントが新しいサイトや重要なサイトを開こ
 
 非公式ツールです。Meta や muse.ai とは関係ありません。ソースコード: https://github.com/homieyangg/muse-auto-approve
 
-## 隱私權做法
+## プライバシーの取り扱い
 
-- 單一用途：在 muse.ai 頁面自動按下審批卡的允許按鈕。 / Automatically clicks the approve button on muse.ai approval cards.
-- `storage` 權限用途：儲存模式、信任的網站、動作和聊天室（chrome.storage.sync，Chrome 會在使用者自己登入的瀏覽器之間同步），以及最近 200 筆審批紀錄（只在本機）。 / Stores the mode and the trusted sites, actions, and chats (chrome.storage.sync, synced by Chrome between the user's own signed-in browsers) and the last 200 approval records (local only).
-- 主機權限（content script 限 `muse.ai`）用途：需要讀取 muse.ai 頁面找出審批卡並點擊允許按鈕，不在其他網站執行。 / Needed to find approval cards on muse.ai pages and click the approve button. It does not run on any other site.
-- 遠端程式碼：否，所有程式碼都在套件內。 / No remote code.
-- 資料使用：不收集任何使用者資料，三個聲明（不販售、不用於無關用途、不用於信用評估）都勾選。
-- 隱私權政策網址：https://github.com/homieyangg/muse-auto-approve/blob/main/PRIVACY.md
+- 単一用途：muse.ai ページで承認カードの許可ボタンを自動で押す。 / Automatically clicks the approve button on muse.ai approval cards.
+- `storage` 権限の用途：モードと、信頼するサイト・アクション・チャット（chrome.storage.sync。Chrome がユーザー自身がサインインしたブラウザ間で同期する）、および直近 200 件の承認記録（端末のみ）を保存する。 / Stores the mode and the trusted sites, actions, and chats (chrome.storage.sync, synced by Chrome between the user's own signed-in browsers) and the last 200 approval records (local only).
+- ホスト権限（content script は `muse.ai` に限定）の用途：muse.ai ページを読み取って承認カードを見つけ、許可ボタンをクリックするために必要。他のサイトでは実行されない。 / Needed to find approval cards on muse.ai pages and click the approve button. It does not run on any other site.
+- リモートコード：なし。すべてのコードはパッケージ内に含まれる。 / No remote code.
+- データの使用：ユーザーデータは一切収集しない。3つの宣言（販売しない、無関係な用途に使わない、信用評価に使わない）すべてにチェックを入れる。
+- プライバシーポリシー URL：https://github.com/homieyangg/muse-auto-approve/blob/main/PRIVACY.md
 
-## 發布設定
+## 公開設定
 
-- 瀏覽權限：公開，或選「不公開」（只有拿到連結的人能安裝）
-- 發布地區：所有地區
+- 公開範囲：公開、または「非公開」（リンクを知っている人だけがインストールできる）を選ぶ
+- 公開地域：すべての地域
