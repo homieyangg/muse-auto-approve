@@ -1,13 +1,13 @@
 'use strict';
 
-// 按鈕文字與卡片本文的判斷集中在 shared.js，介面語言和審批卡的語言可以分開加
+// ボタンの文字とカード本文の判断は shared.js に集約し、UI言語と承認カードの言語を別々に追加できるようにする
 const { ALWAYS_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE } = AAM;
 const MAX_DEPTH = 6;
 const MAX_CONTEXT_TEXT = 1500;
 const RETRY_AFTER_MS = 5000;
 const SETTLE_MS = 1000;
 const BUTTON_SELECTOR = 'button, [role="button"]';
-// 連接器動作卡的允許鈕寫的是動作本身（例如傳送），文字認不出來，改認 muse 標的主要動作
+// コネクタ動作カードの許可ボタンには動作そのものが書かれている（例：送信）ため文字では認識できず、muse が付ける主要アクションで認識する
 const PRIMARY_SELECTOR = '[data-hatch-approval-primary-action="true"]';
 const SUB_APPROVAL_SELECTOR = '[role="button"][aria-expanded]';
 const MENU_SELECTOR = '[aria-haspopup="menu"]';
@@ -21,20 +21,20 @@ const REVIEW_BLOCK_MS = 10 * 60 * 1000;
 const UNREADABLE_DEBOUNCE_MS = 3000;
 const UNREADABLE_REFRESH_MS = 60000;
 const LANG_CODE_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
-// bridge.js 從 React 內部讀出來標在 DOM 上的審批 ID、權限種類和全部待審 ID
+// bridge.js が React 内部から読み取って DOM に付けた承認 ID、権限種別、保留中の全 ID
 const ID_ATTR = 'data-maa-approval-id';
-// Set by bridge.js when muse's data marks the approval as a checkout or purchase
+// bridge.js が、muse のデータがその承認をチェックアウトまたは購入と示すときに設定する
 const PURCHASE_ATTR = 'data-maa-purchase';
-// Dispatched on a node to have bridge.js re-mark it synchronously; it echoes the request token in MARKED_ATTR
+// ノードに対して発火し、bridge.js に同期的に再マークさせる。リクエストトークンを MARKED_ATTR にエコーする
 const MARK_EVENT = 'maa-mark';
 const MARK_REQUEST_ATTR = 'data-maa-mark-request';
 const MARKED_ATTR = 'data-maa-marked';
 const POLICY_ATTR = 'data-maa-policy';
 const PENDING_ATTR = 'data-maa-pending';
 const SITE_ATTR = 'data-maa-site';
-// The approval's own host field as muse holds it, e.g. 'browser' on upload cards
+// muse が保持する承認自身の host フィールド。例：アップロードカードでは 'browser'
 const HOST_ATTR = 'data-maa-host';
-// Set by bridge.js on each decision button of a chat card from muse's decisionOptions, and the card state on the card or item
+// bridge.js が muse の decisionOptions からチャットカードの各決定ボタンに設定するもの、およびカードまたは項目に対するカード状態
 const OPTION_KIND_ATTR = 'data-maa-option-kind';
 const LABEL_KIND_ATTR = 'data-maa-label-kind';
 const SCOPE_ATTR = 'data-maa-scope';
@@ -42,12 +42,12 @@ const STATE_ATTR = 'data-maa-state';
 const DATA_PATH_ATTR = 'data-maa-data-path';
 const SEEN_LIMIT = 2000;
 const AVATAR_SELECTOR = '[data-hatch-avatar-interaction="true"]';
-// 只有副聊天室的列有右鍵選單，主要聊天室和 WhatsApp 這類頻道沒有
+// 右クリックメニューがあるのはサイドチャットの行だけ。主要チャットや WhatsApp のようなチャンネルにはない
 const CHAT_ROW_SELECTOR = '[data-testid="hatch-thread-row"][data-slot="context-menu-trigger"]';
 
 let settings = { ...AAM.SETTINGS_DEFAULTS };
 let allowOnce = [];
-// "Just this once" keys already spent on a click, so one press approves one card even before storage catches up
+// 「今回だけ」はクリックで既に使われたキー。ストレージが追いつく前でも、1回の押下で承認されるカードは1枚だけ
 const usedOnce = new Set();
 const handledAt = new WeakMap();
 const handledKeys = new Map();
@@ -56,11 +56,11 @@ const seenIds = new Set();
 const linkedTitles = new Set();
 const settleUntil = new WeakMap();
 const waitingState = new Map();
-// Log only: keys with a click in flight, and the keys whose waiting row was left 'pending' because the card left the
-// waiting set to be clicked. The click then logs one 'allowed' row in its place, instead of 'handled' plus 'allowed'
+// ログ専用：クリック処理中のキーと、カードがクリックされるために待機集合を離れたことで待機行が 'pending' のままになったキー。
+// その場合クリックは 'handled' と 'allowed' ではなく、その代わりに 'allowed' 行を1行だけ記録する
 const approving = new Map();
 const heldRows = new Set();
-// Log only: keys this tab had waiting or held when the extension was turned off, settled at the next tracking scan
+// ログ専用：拡張がオフになった時点でこのタブが待機中または保留中だったキー。次回の追跡スキャンで確定する
 const untracked = new Set();
 const unreadableSince = new Map();
 let lastUnreadable = { count: 0, at: 0 };
@@ -70,7 +70,7 @@ let blockedBanner = { text: '', at: 0 };
 let lastReported = null;
 let lastChats = '';
 let writeQueue = Promise.resolve();
-// Purchase types (and approval ids whose log rows give more) seen by this tab and not yet stored
+// このタブが見たがまだ保存されていない購入種別（およびログ行がより多くを与える承認 id）
 const unsavedPurchase = { policies: new Set(), approvalIds: new Set() };
 
 function labelOf(el) {
@@ -82,7 +82,7 @@ function isClickable(el) {
   return el.getClientRects().length > 0;
 }
 
-// Picks by the card state and option attributes bridge.js wrote on a marked muse card; without them by button text as on main
+// bridge.js がマーク済みの muse カードに書いたカード状態と選択肢属性で選ぶ。それらがなければ main と同様にボタンの文字で選ぶ
 function findAllowButtons(scope) {
   const candidates = [...scope.querySelectorAll(BUTTON_SELECTOR)].filter(isClickable).map(b => ({
     el: b,
@@ -96,13 +96,13 @@ function findAllowButtons(scope) {
   return AAM.pickAllowButtons(candidates, cardState(scope));
 }
 
-// 'clean' or 'anomalous' when bridge.js read this card's options, '' otherwise and for a card that takes the text rules
+// bridge.js がこのカードの選択肢を読んだ場合は 'clean' または 'anomalous'。それ以外、およびテキストルールを使うカードでは ''
 function cardState(scope) {
   const state = (scope.closest(CARD_SELECTOR) && scope.getAttribute(ID_ATTR) && scope.getAttribute(STATE_ATTR)) || '';
   return state && !takesTextRules(scope) ? state : '';
 }
 
-// A single chat card (not a combined-card item) that AAM.takesTextRules sends down the panel copy's text rules
+// AAM.takesTextRules がパネル側コピーのテキストルールへ送る、単一のチャットカード（まとめカードの項目ではない）
 function takesTextRules(scope) {
   if (!scope.matches(CHAT_CARD_SELECTOR)) return false;
   const buttons = [...scope.querySelectorAll(BUTTON_SELECTOR)].map(b => ({
@@ -113,7 +113,7 @@ function takesTextRules(scope) {
   return AAM.takesTextRules({ state: scope.getAttribute(STATE_ATTR), policy: scope.getAttribute(POLICY_ATTR), menu: !!scope.querySelector(MENU_SELECTOR), buttons });
 }
 
-// 從按鈕區往上找第一層有按鈕以外文字的容器（卡片本體），只用它判斷是不是外聯審批，不再往外爬
+// ボタン領域から上方へ、ボタン以外の文字を持つ最初のコンテナ（カード本体）を探す。それだけを使って外部連携承認かどうかを判断し、それより外へは登らない
 function approvalBody(node) {
   for (let i = 0; node && i < MAX_DEPTH; i++, node = node.parentElement) {
     let text = labelOf(node);
@@ -129,23 +129,23 @@ function hasDeny(scope) {
   return [...scope.querySelectorAll(BUTTON_SELECTOR)].some(b => DENY_RE.test(labelOf(b)) && isClickable(b));
 }
 
-// 批次卡每項的標題放在 span[title]，文字和 span 之間沒有空白，例如「在GmailSend email」
+// まとめカード各項目のタイトルは span[title] にあり、文字と span の間に空白はない。例：「在GmailSend email」
 function subHeading(item) {
   const head = item.querySelector('span[title]');
   return head ? [...head.childNodes].map(n => n.textContent).join(' ') : '';
 }
 
-// muse 會把審批卡標成 hatch-inline-approval-card，優先用標記認卡片；同時要多項批准時會併成一張，裡面每項各有按鈕，拆開逐項處理。
-// 沒有標記的才走舊判斷：從拒絕鈕往上找最近一層有允許鈕的容器，再看卡片文字像不像存取網站
+// muse は承認カードに hatch-inline-approval-card と印を付けるため、まずその印でカードを認識する。同時に複数項目の承認が必要な場合は1枚にまとめられ、各項目にボタンがあるので、項目ごとに分けて処理する。
+// 印のないものだけ旧来の判断を使う：拒否ボタンから上方へ、許可ボタンを持つ最も近いコンテナを探し、カードの文字がウェブサイトへのアクセスらしく見えるかを見る
 function approvalCards() {
   const cards = new Map();
   for (const card of document.querySelectorAll(CARD_SELECTOR)) {
     const items = [...card.querySelectorAll(SUB_APPROVAL_SELECTOR)].filter(item => item.querySelector(PRIMARY_SELECTOR));
     const scopes = items.length ? items.map(item => [item, subHeading(item)]) : [[card, '']];
     for (const [node, heading] of scopes) {
-      // bridge 標了審批 ID 就確定是審批，不必再靠拒絕鈕的文字判斷
+      // bridge が承認 ID を付けていれば承認であることが確定するので、拒否ボタンの文字で判断する必要はない
       const found = (node.hasAttribute(ID_ATTR) || hasDeny(node)) && findAllowButtons(node);
-      // A card whose options were read but offer nothing that may be clicked is still listed as waiting
+      // 選択肢は読めたがクリックしてよいものが何もないカードも、待機中として一覧に載る
       const state = cardState(node);
       const buttons = found || (state && { always: null, once: null, data: true, state });
       if (!buttons) continue;
@@ -167,7 +167,7 @@ function approvalCards() {
   return cards;
 }
 
-// 插件重新載入後，舊分頁裡殘留的這份 script 會失去 chrome.* 權限，自己停掉等分頁重新整理換新版
+// 拡張が再読み込みされると、古いタブに残ったこのスクリプトは chrome.* の権限を失うため、自ら停止してタブの再読み込みで新版に替わるのを待つ
 function contextAlive() {
   if (chrome.runtime?.id) return true;
   observer.disconnect();
@@ -175,7 +175,7 @@ function contextAlive() {
   return false;
 }
 
-// 側邊欄打開時記下副聊天室名稱給信任清單挑；收起來時整串不在 DOM，保留上次記的
+// サイドバーが開いているときはサイドチャット名を記録し、信頼リストで選べるようにする。閉じると一式が DOM から消えるため、前回記録したものを保持する
 function recordChats() {
   const names = [...document.querySelectorAll(CHAT_ROW_SELECTOR)]
     .map(row => AAM.cleanText(row.querySelector('[title]')?.getAttribute('title')))
@@ -186,7 +186,7 @@ function recordChats() {
   chrome.storage.local.set({ museChats: JSON.parse(json) }).catch(() => {});
 }
 
-// 掃描頁面上的審批卡：信任的按掉，不信任的列進等你決定
+// ページ上の承認カードをスキャンする：信頼済みのものはクリックし、そうでないものは「あなたの判断待ち」に載せる
 function scan() {
   if (!contextAlive()) return;
   storePurchase();
@@ -217,8 +217,8 @@ function scan() {
     }
     trusted++;
     trustedKeys.add(key);
-    // 批次卡有一項還在處理時 muse 不理同卡其他項目的點擊，一張卡一輪只按一項；
-    // 按完 muse 會重畫整張卡（剩一項時變回單張卡、換新節點），等它畫完再按下一項，免得同一項又被按一次
+    // まとめカードは1項目が処理中の間、muse が同じカードの他の項目へのクリックを無視するため、1枚のカードにつき1ラウンドで1項目だけ押す；
+    // 押した後は muse がカード全体を再描画する（残り1項目になると単一カードに戻り、ノードが差し替わる）ため、描画が終わってから次の項目を押し、同じ項目が二度押されないようにする
     if (busyCards.has(buttons.body) || now < (settleUntil.get(buttons.body) || 0)) continue;
     busyCards.add(buttons.body);
     if (now - (handledAt.get(node) || 0) >= RETRY_AFTER_MS) approve(node, buttons, card, key, onceOnly);
@@ -226,7 +226,7 @@ function scan() {
   trusted += reviewPreviews(previews, now, waiting, !trusted, trustedKeys);
   const banner = bannerText();
   const tracking = settings.enabled;
-  // 其他聊天室的卡片收起來、只剩「檢閱」提示時保留等你決定，不能當成使用者已經處理
+  // 他のチャットのカードが折りたたまれ「要確認」の提示だけになった場合も「あなたの判断待ち」に残す。ユーザーが処理済みとはみなさない
   if (!(tracking && !cards.length && banner && waitingState.size)) syncWaiting([...waiting.values()], now, tracking, trustedKeys);
   try {
     syncUnreadable(now, tracking);
@@ -234,8 +234,8 @@ function scan() {
     console.warn('[MAA] unreadable check failed', e);
   }
   if (!settings.enabled || !settings.openBackground || trusted) return;
-  // 沒有能按的卡：有畫面上看不到的審批（別的聊天室、排程）就把右側面板的核可頁打開叫出來；
-  // 打開了還是都不信任，同一批審批先不再點
+  // 押せるカードがない場合：画面に見えない承認（他のチャット、スケジュール）があれば右側パネルの承認タブを開いて呼び出す；
+  // 開いても信頼できない場合は、同じ承認の組をしばらく再クリックしない
   const hidden = hiddenPending();
   const signature = hidden?.length ? hidden.join(' ') : banner;
   const panelOpen = previews.length || cards.some(([, b]) => b.surface === 'panel');
@@ -247,7 +247,7 @@ function onceAllowed(key) {
   return allowOnce.includes(key) && !usedOnce.has(key);
 }
 
-// Asks bridge.js to re-mark the node now: true/false is its fresh answer, null means it did not answer (not loaded, no React data)
+// bridge.js にノードの今すぐの再マークを求める：true/false はその新しい答え、null は答えなかったことを意味する（未読み込み、または React データなし）
 function freshPurchase(node) {
   const token = Math.random().toString(36).slice(2);
   node.setAttribute(MARK_REQUEST_ATTR, token);
@@ -255,24 +255,24 @@ function freshPurchase(node) {
   return node.getAttribute(MARKED_ATTR) === token ? node.hasAttribute(PURCHASE_ATTR) : null;
 }
 
-// A purchase anywhere in a combined card holds back its other items too
+// まとめカードのどこかに購入があれば、他の項目も保留する
 function purchaseState(node, body) {
   return AAG.combinePurchase(body === node ? [freshPurchase(node)] : [freshPurchase(node), freshPurchase(body)]);
 }
 
-// Builds the card from attributes bridge.js re-marked just now; cards found through the deny button have no bridge data.
-// approvalId, approvalPolicy and approvalHost are muse's data as read, kept for the log even when parseCard reads the card
-// as a website
+// bridge.js が今しがた再マークした属性からカードを構築する。拒否ボタン経由で見つけたカードには bridge データがない。
+// approvalId、approvalPolicy、approvalHost は読み取ったままの muse のデータで、parseCard がカードをウェブサイトとして
+// 読む場合でもログ用に保持される
 function cardOf(node, buttons) {
   const purchase = buttons.muse ? purchaseState(node, buttons.body) : null;
   const attr = name => (buttons.muse && node.getAttribute(name)) || '';
   return notePurchase({ ...AAM.parseCard(labelOf(buttons.body), buttons.heading, attr(POLICY_ATTR), attr(SITE_ATTR)), purchase, approvalId: attr(ID_ATTR), approvalPolicy: attr(POLICY_ATTR), approvalHost: attr(HOST_ATTR) });
 }
 
-// Every read of a card passes here (cardOf and panel previews). A read that sees a purchase marks the card's permission
-// type in local storage, with those of the log rows of its approval id (read under another key earlier, say); Trust on
-// activity rows is never offered for those types. Click decisions don't read the marks. Returns the card.
-// Each type is its own key and a write sets only keys still missing, so tabs writing at once never undo each other
+// カードのすべての読み取りはここを通る（cardOf とパネルのプレビュー）。購入を見た読み取りは、そのカードの権限種別を
+// ローカルストレージに記録し、その承認 id のログ行にある種別（別のキーで先に読まれたものなど）もあわせる。活動行での
+// Trust は、それらの種別については決して提示されない。クリックの判断はこの記録を読まない。カードを返す。
+// 各種別がそれぞれ独立したキーで、書き込みはまだ欠けているキーだけを設定するため、複数のタブが同時に書いても互いに打ち消し合わない
 function notePurchase(card) {
   if (card.purchase !== true && !AAM.isPurchase(card)) return card;
   for (const p of [card.policy, card.approvalPolicy]) if (typeof p === 'string' && p) unsavedPurchase.policies.add(p);
@@ -281,8 +281,8 @@ function notePurchase(card) {
   return card;
 }
 
-// Writes what notePurchase queued. A type leaves the queue only once storage holds it, so a failed read or write is
-// retried on the next scan even after the card is gone
+// notePurchase がキューに入れたものを書き込む。種別はストレージに保存されて初めてキューを離れるため、読み取りや書き込みに失敗しても
+// カードが消えた後でも次のスキャンで再試行される
 function storePurchase() {
   if (!unsavedPurchase.policies.size && !unsavedPurchase.approvalIds.size) return;
   writeQueue = writeQueue.then(async () => {
@@ -314,15 +314,15 @@ function logEvidence(item) {
 const loggedEvidence = e => evidenceOf({ ...e, approvalPolicy: e.policy });
 const sameApproval = (a, b) => !!a.approvalId && a.approvalId === b.approvalId;
 
-// The fields AAM.ruleChange reads, as the Waiting list holds them for a card. A card's waiting row freezes them as
-// waitingInput, the rows that replace it carry them unchanged, and Trust on the row builds its rule from them only
+// AAM.ruleChange が読むフィールドで、待機リストがカードについて保持しているもの。カードの待機行はそれらを
+// waitingInput として凍結し、それを置き換える行はそのまま引き継ぎ、その行での Trust はそれらだけからルールを構築する
 const INPUT_FIELDS = ['key', 'host', 'chat', 'action', 'policy', 'site'];
 const ruleInput = c => ({ key: AAM.cardKey(c), host: c.host || '', chat: c.chat || '', action: c.action || '', policy: c.policy || '', site: c.site || '' });
 const sameInput = (a, b) => INPUT_FIELDS.every(f => a[f] === b[f]);
 
-// Marks the rows of a card whose frozen input some read of it disagrees with; the mark is never lifted. A card's rows are
-// its key's waiting rows and newest row, whatever became of it (skipped in the popup, handled by another tab), and the
-// rows of its approval id
+// 凍結された入力と、いずれかの読み取りが一致しないカードの行に印を付ける。この印は決して外れない。カードの行とは
+// そのキーの待機行と最新行（ポップアップでスキップされた、別のタブが処理したなど、その後の状態を問わない）、および
+// その承認 id の行である
 function markInputChanged(log, key, reads) {
   const newest = log.find(e => e.key === key);
   const ofCard = e => e.key === key && (e === newest || e.result === 'pending' || reads.some(r => sameApproval(e, r)));
@@ -330,8 +330,8 @@ function markInputChanged(log, key, reads) {
   return log.map(e => (ofCard(e) && e.waitingInput && !e.inputChanged && differs(e) ? { ...e, inputChanged: true } : e));
 }
 
-// What the allowed row carries from the waiting rows it replaces: their frozen input when they all hold the same one,
-// marked changed if any of them or any read of the card disagrees. Nothing when a replaced row has none
+// 置き換えられる待機行から allowed 行が引き継ぐもの：すべて同じ凍結入力を持つ場合はその入力。
+// それらのいずれか、またはカードのいずれかの読み取りが一致しなければ changed と印を付ける。置き換えられる行に何もなければ何も引き継がない
 function carriedInput(rows, reads) {
   if (!rows.length || rows.some(e => !e.waitingInput)) return {};
   const input = rows[0].waitingInput;
@@ -339,9 +339,9 @@ function carriedInput(rows, reads) {
   return { waitingInput: input, ...(changed && { inputChanged: true }) };
 }
 
-// The approval data a log row's Trust rests on, merged over reads of one approval. A read that found nothing keeps what
-// another read found; two reads that disagree mark it mixed for good, and a purchase seen once stays a purchase, so a later
-// read never makes a row more trustable
+// ログ行の Trust が依拠する承認データ。1件の承認に対する複数の読み取りをマージしたもの。何も見つからなかった読み取りは、別の
+// 読み取りが見つけたものを保持する。不一致の読み取りが2つあれば mixed と印を付け続け、一度購入と見えたものは購入のままなので、後の
+// 読み取りで行がより信頼できるようになることは決してない
 function mergeEvidence(a, b) {
   const out = evidenceOf(a);
   out.mixed ||= !!b.mixed;
@@ -354,15 +354,15 @@ function mergeEvidence(a, b) {
   return out;
 }
 
-// Merges reads of two cards with one key; unless both hold the same approval id, which approval a row is about is unknown
+// 1つのキーを持つ2枚のカードの読み取りをマージする。両者が同じ承認 id を持つ場合を除き、その行がどの承認についてのものかは不明
 function mergeCards(a, b) {
   const out = mergeEvidence(a, b);
   if (!sameApproval(a, b)) out.mixed = true;
   return out;
 }
 
-// Rows of one approval (same key and approval id) may be written by several tabs and scans. Writing one merges the
-// evidence of all of them and puts it on each, so a row never loses what another read of that approval saw
+// 1件の承認の行（同じキーと承認 id）は複数のタブやスキャンで書かれることがある。1行書くときは
+// それらすべての証拠をマージして各行に載せるため、ある行が、その承認の別の読み取りが見たものを失うことはない
 function shareEvidence(log, item) {
   const rows = log.filter(e => e.key === item.key && sameApproval(e, item));
   const evidence = rows.map(loggedEvidence).reduce(mergeEvidence, evidenceOf(item));
@@ -376,16 +376,16 @@ function addWaiting(waiting, item, keepEarlier = false) {
   waiting.set(item.key, { ...(keepEarlier ? prev : item), ...mergeCards(prev, item), ...(inputChanged && { inputChanged }) });
 }
 
-// 同一筆審批剛按過就先跳過等 muse 收掉：右側面板開著時聊天室和面板各一份，批次卡縮回單張卡時也會換新節點。
-// 有審批 ID 就用 ID 認；沒有的話，同一張批次卡裡其他項目的 key 可能一樣，只能擋另一個位置（聊天室／面板）的同 key 卡
+// 同じ承認を押したばかりの間はスキップし、muse が取り下げるのを待つ：右側パネルが開いているとチャットとパネルに1つずつあり、まとめカードが単一カードに縮むときもノードが差し替わる。
+// 承認 ID があれば ID で認識する。なければ、同じまとめカード内の他の項目とキーが同じことがあるため、別の位置（チャット／パネル）にある同じキーのカードだけを防ぐ
 function handledElsewhere({ approvalId, surface }, key, now) {
   if (approvalId) return now - (handledIds.get(approvalId) || 0) < RETRY_AFTER_MS;
   const last = handledKeys.get(key);
   return !!last && last.surface !== surface && now - last.at < RETRY_AFTER_MS;
 }
 
-// 舊版信任的動作只記標題；看到同標題的卡就把權限種類補進規則，之後標題寫法不同的批次卡也認得
-// A card without a title never touches a rule: rules without a title are permission-type rules and keep their own policy
+// 旧版で信頼した動作はタイトルだけを記録していた。同タイトルのカードを見たら権限種別をルールに補い、以後はタイトルの書き方が異なるまとめカードでも認識できる
+// タイトルのないカードはルールに決して触れない：タイトルなしルールは権限種別ルールであり、独自の方針を保持する
 function linkActionPolicy(card) {
   if (!card.policy || !card.action || linkedTitles.has(card.action)) return;
   if (!settings.actions.some(a => a.title === card.action && !a.policy)) return;
@@ -404,20 +404,20 @@ function rememberSeen(ids) {
   }
 }
 
-// 全部待審扣掉在這個分頁出現過的；出現過又消失的是已經處理或正在處理，不算看不到。拿不到 bridge 資料時回傳 null
+// 保留中のすべてから、このタブに現れたものを引いたもの。現れてから消えたものは処理済みか処理中であり、見えないものとは数えない。bridge データが取れなければ null を返す
 function hiddenPending() {
   const all = document.documentElement.getAttribute(PENDING_ATTR);
   return all === null ? null : all.split(' ').filter(id => id && !seenIds.has(id));
 }
 
-// 右側面板的待檢閱清單一次只展開一張，其他收成預覽列，預覽列上看得到標題和來源
+// 右側パネルの要確認リストは一度に1枚だけ展開し、他はプレビュー行に折りたたまれる。プレビュー行ではタイトルと出所が見える
 function panelPreviews() {
   const section = document.querySelector(`${CARD_SELECTOR}[data-hatch-approval-surface="panel"]`)?.closest('section');
   if (!section) return [];
   return [...section.querySelectorAll(PREVIEW_SELECTOR)].filter(b => !b.closest(CARD_SELECTOR) && isClickable(b));
 }
 
-// 信任的審批收在預覽列裡就展開它，下一輪再按。展開會把原本那張收起來，所以這輪有卡在按就不動，一輪也只展開一張
+// 信頼済みの承認がプレビュー行に収まっていたら展開し、次のラウンドで押す。展開すると元のカードが折りたたまれるため、このラウンドで押すカードがある間は動かさず、1ラウンドに展開するのは1枚だけ
 function reviewPreviews(previews, now, waiting, canExpand, trustedKeys) {
   let trusted = 0;
   for (const preview of previews) {
@@ -440,7 +440,7 @@ function reviewPreviews(previews, now, waiting, canExpand, trustedKeys) {
 }
 
 async function approve(node, buttons, card, key, onceOnly) {
-  // Read before this scan's syncWaiting drops the key, which happens before the click resolves
+  // このスキャンの syncWaiting がキーを落とす前に読む。それはクリックが解決する前に起きる
   const waited = waitingState.get(key);
   if (onceOnly) usedOnce.add(key);
   handledAt.set(node, Date.now());
@@ -448,7 +448,7 @@ async function approve(node, buttons, card, key, onceOnly) {
   if (buttons.approvalId) handledIds.set(buttons.approvalId, Date.now());
   settleUntil.set(buttons.body, Date.now() + SETTLE_MS);
   approving.set(key, (approving.get(key) || 0) + 1);
-  // Every read of this card goes into the log entry: the scan's, the pre-click re-reads, and what was read while it waited
+  // このカードのすべての読み取りがログ項目に入る：スキャン時のもの、クリック前の再読み取り、待機中に読まれたもの
   const reads = [card];
   const kind = await clickAllow(node, buttons, settings.preferAlways && !onceOnly, target => stillAllowed(node, buttons, key, onceOnly, target, reads));
   const allReads = [...reads, ...(waited ? [waited] : [])];
@@ -461,10 +461,10 @@ async function approve(node, buttons, card, key, onceOnly) {
   console.info('[MAA] approved', card.host || card.action, card.chat);
   updateLocal({ log: [], approvals: 0, allowOnce: [] }, data => {
     const shared = shareEvidence(data.log, { key, ...evidence });
-    // The card's waiting rows, and every row of its approval id: read under another key (a preview without its policy,
-    // say), that row's input is not this card's, so the allowed row offers nothing
+    // カードの待機行と、その承認 id のすべての行：別のキーで読まれた行（方針なしのプレビューなど）は
+    // このカードの入力ではないため、allowed 行は何も提示しない
     const replaced = shared.log.filter(e => (e.key === key && e.result === 'pending') || sameApproval(e, card));
-    // A waiting row of the key written for another approval id is not this card's input either
+    // 別の承認 id のために書かれたキーの待機行も、このカードの入力ではない
     const carried = carriedInput(replaced, allReads);
     if (replaced.some(e => e.key !== key || (e.approvalId || '') !== (card.approvalId || '')) && carried.waitingInput) carried.inputChanged = true;
     const conflictsWith = [...new Set(replaced.flatMap(e => e.conflictsWith || []))];
@@ -476,17 +476,17 @@ async function approve(node, buttons, card, key, onceOnly) {
   });
 }
 
-// Re-reads the card on fresh bridge data; a different key means the node now holds another approval.
-// With a target, the buttons are picked again from the attributes that same fresh mark wrote, and the target must still be the pick
+// 新しい bridge データでカードを再読み取りする。キーが異なれば、そのノードは今や別の承認を持っている。
+// 送信先がある場合、ボタンは同じ新しいマークが書いた属性から選び直され、送信先は依然としてその選択でなければならない
 function stillAllowed(node, buttons, key, onceOnly, target, reads) {
   if (!node.isConnected) return false;
   const card = cardOf(node, buttons);
   reads.push(card);
   if (AAM.cardKey(card) !== key || !AAG.canAutoApprove(settings, card, onceOnly)) return false;
   if (!target) return true;
-  // A card sent to the text rules must be sent there again by the attributes this fresh mark wrote, for the same approval
+  // テキストルールへ送られたカードは、この新しいマークが書いた属性によって、同じ承認について再びそこへ送られなければならない
   if (buttons.textRules) return freshlyMarked(node) && (node.getAttribute(ID_ATTR) || '') === buttons.approvalId && takesTextRules(node);
-  // Without data the check stays main's, except that data turning up since the scan sends the card back to the next scan
+  // データがない場合、チェックは main のまま。ただしスキャン以降にデータが現れた場合は、そのカードを次のスキャンへ送り返す
   if (!buttons.data) return !cardState(node);
   if (!freshlyMarked(node) || (node.getAttribute(ID_ATTR) || '') !== (buttons.approvalId || '')) return false;
   return AAM.samePick(buttons, findAllowButtons(node), target);
@@ -497,9 +497,9 @@ function freshlyMarked(node) {
   return !!token && node.getAttribute(MARKED_ATTR) === token;
 }
 
-// The click was refused on fresh data: forget it was handled so the next scan lists the card as waiting. What the refusing
-// read saw (a purchase, say) goes onto the card's rows, which this scan may already have marked handled. held: the scan
-// left the card's waiting rows 'pending' for the click; they become 'handled' now, as they would have without the click
+// 新しいデータでクリックが拒否された：処理済みであることを忘れ、次のスキャンでカードを待機中として載せる。拒否した
+// 読み取りが見たもの（購入など）はカードの行に載る。このスキャンで既に処理済みと印を付けたかもしれない。held: スキャンが
+// クリックのためにカードの待機行を 'pending' のままにした場合、それらは今 'handled' になる。クリックがなかった場合と同じである
 function releaseRefused(node, buttons, key, onceOnly, evidence, held, reads) {
   updateLocal({ log: [] }, data => {
     const log = held ? markInputChanged(data.log, key, reads).map(e => (e.key === key && e.result === 'pending' ? { ...e, result: 'handled' } : e)) : data.log;
@@ -514,13 +514,13 @@ function releaseRefused(node, buttons, key, onceOnly, evidence, held, reads) {
   scheduleScan();
 }
 
-// 右側面板和批次卡把一律允許收進「更多允許選項」選單，要的話打開選單去按；選單裡沒有才按允許一次
-// allowed() is asked right before clicking, and again after the menu wait, since muse may have swapped the card meanwhile.
-// Returns null when nothing was clicked
+// 右側パネルとまとめカードは「常に許可」を「その他の許可オプション」メニューに収めているため、必要ならメニューを開いて押す。メニューになければ「1回だけ許可」を押す
+// allowed() はクリック直前と、メニュー待ちの後に再度問われる。その間に muse がカードを差し替えた可能性があるため。
+// 何もクリックされなかった場合は null を返す
 async function clickAllow(node, buttons, preferAlways, allowed) {
   const { always, once, menu, data } = buttons;
   if (!allowed()) return null;
-  // Menu items are not read from approval data, so a card read from data never opens the menu
+  // メニュー項目は承認データからは読まれないため、データから読んだカードは決してメニューを開かない
   const item = preferAlways && !always && once && menu && !data && isClickable(menu) ? await openAlwaysItem(menu) : null;
   const target = item || AAM.clickTarget(buttons, preferAlways);
   const inPlace = item
@@ -534,7 +534,7 @@ async function clickAllow(node, buttons, preferAlways, allowed) {
   return (item || target === always) ? 'always' : 'once';
 }
 
-// Radix 選單要 pointerdown 才會打開，選項渲染在卡片外，從 aria-controls 找；找不到一律允許就關掉選單
+// Radix のメニューは pointerdown でしか開かず、選択肢はカードの外に描画されるため、aria-controls から探す。「常に許可」が見つからなければメニューを閉じる
 async function openAlwaysItem(menu) {
   if (menu.getAttribute('aria-expanded') !== 'true') {
     menu.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
@@ -551,7 +551,7 @@ async function openAlwaysItem(menu) {
   return null;
 }
 
-// 跟上一輪比對：新出現的記成等你決定，消失的代表使用者自己在 muse 處理了，最後回報給背景算工具列數字
+// 前ラウンドと比較する：新しく現れたものは「あなたの判断待ち」に記録し、消えたものはユーザーが muse 側で自分で処理したものとして、最後に背景へ報告してツールバーの数字を算出する
 function syncWaiting(waiting, now, tracking, trustedKeys = new Set()) {
   if (!tracking) for (const k of [...waitingState.keys(), ...heldRows]) untracked.add(k);
   if (!tracking) waiting = [];
@@ -563,12 +563,12 @@ function syncWaiting(waiting, now, tracking, trustedKeys = new Set()) {
   for (const k of gone) waitingState.delete(k);
   const refreshed = refreshEvidence(waiting, added);
   if (!waitingState.size) blockedBanner = { text: '', at: 0 };
-  // A card that left because the extension is clicking it, or will (trusted now, or a trusted preview it expands), keeps its
-  // 'pending' row for the click to replace. Once nothing on the page is handling it, the row turns 'handled' as on main
+  // 拡張がクリックしつつある、またはクリックする予定のカード（今信頼された、または信頼済みプレビューを展開するもの）は、その
+  // 'pending' 行をクリックが置き換えるために保持する。ページ上の何もそれを処理しなくなったら、その行は main と同様に 'handled' になる
   const busy = k => approving.has(k) || trustedKeys.has(k);
   if (!tracking) heldRows.clear();
-  // Back on: a card this tab left waiting or held when it was turned off and no longer sees turns 'handled' as a card
-  // that went away would, unless the extension is about to click it
+  // 再度オン：オフになった時点でこのタブが待機中または保留中にしたカードで、もう見えないものは、消えたカードと
+  // 同様に 'handled' になる。ただし拡張がまさにクリックしようとしている場合を除く
   const resumed = tracking ? [...untracked].filter(k => !seen.has(k)) : [];
   if (tracking) untracked.clear();
   for (const k of [...gone, ...resumed]) if (busy(k)) heldRows.add(k);
@@ -583,9 +583,9 @@ function syncWaiting(waiting, now, tracking, trustedKeys = new Set()) {
   chrome.runtime.sendMessage({ type: 'pending', items }).catch(() => {});
 }
 
-// A card still waiting may be read with data this scan that an earlier scan could not read (bridge.js not loaded yet, or
-// several approvals at once); its waiting item takes the merged evidence, mixed unless both reads hold one approval id. The
-// log row is filled only from reads of its own approval id (recordWaitingChanges). Returns the items that changed
+// まだ待機中のカードは、このスキャンではデータ付きで読めることがある（bridge.js がまだ読み込まれていなかった、または
+// 複数の承認が同時にある場合）。その待機項目はマージされた証拠を持ち、両読み取りが1つの承認 id を持つ場合を除いて mixed になる。その
+// ログ行は自らの承認 id の読み取りだけから埋められる（recordWaitingChanges）。変更された項目を返す
 function refreshEvidence(waiting, added) {
   const refreshed = [];
   for (const w of waiting) {
@@ -602,15 +602,15 @@ function refreshEvidence(waiting, added) {
 
 function recordWaitingChanges(added, gone, refreshed = []) {
   updateLocal({ log: [], dismissed: [] }, data => {
-    // The log is shared by every muse tab, so a row is filled only by reads of the approval that wrote it
+    // ログはすべての muse タブで共有されるため、行はそれを書いた承認の読み取りだけから埋められる
     let log = data.log.map(e => (gone.includes(e.key) && e.result === 'pending' ? { ...e, result: 'handled' } : e));
     for (const w of refreshed) log = markInputChanged(shareEvidence(log, w).log, w.key, [w]);
     const fresh = [];
     for (const w of added) {
       const shared = shareEvidence(log, w);
       log = shared.log;
-      // Another tab already lists this key; the Waiting list shows the earliest card of a key, so its row stays the one
-      // row, marked if this tab reads the card differently or reads another approval (a tab that closed left the row)
+      // 別のタブが既にこのキーを載せている。待機リストはキーの最も早いカードを表示するため、その行がそのまま
+      // 行となり、このタブがカードを異なるように読む、または別の承認を読む場合は印が付けられる（閉じたタブが残した行）
       if (log.some(e => e.key === w.key && e.result === 'pending')) {
         log = reuseWaitingRow(markInputChanged(log, w.key, [w]), w);
         continue;
@@ -621,8 +621,8 @@ function recordWaitingChanges(added, gone, refreshed = []) {
   });
 }
 
-// A key's waiting row read for another approval id is never reused silently: it is marked changed, takes a purchase the
-// read saw, and names the read's approval id so that approval's own rows are marked too (AAM.markConflicts)
+// 別の承認 id について読まれたキーの待機行は、黙って再利用されることは決してない：changed と印を付け、読み取りが
+// 見た購入を取り込み、その読み取りの承認 id を名乗り、その承認自身の行にも印が付くようにする（AAM.markConflicts）
 function reuseWaitingRow(log, w) {
   const id = w.approvalId || '';
   return log.map(e => {
@@ -632,14 +632,14 @@ function reuseWaitingRow(log, w) {
   });
 }
 
-// Chat-surface cards whose approval data bridge.js could not read cleanly; panel cards use text rules by design
+// bridge.js がきれいに読めなかった承認データを持つチャット画面のカード。パネルのカードは設計上テキストルールを使う
 function unreadableChatNodes() {
   const nodes = [];
   for (const card of document.querySelectorAll(CHAT_CARD_SELECTOR)) {
     const items = [...card.querySelectorAll(SUB_APPROVAL_SELECTOR)].filter(item => item.querySelector(PRIMARY_SELECTOR));
     const scopes = items.length ? items : [card];
     for (const scope of scopes) {
-      // An expander alone is not a pending decision
+      // 展開ボタンだけでは保留中の判断とはならない
       if (![...scope.querySelectorAll(PRIMARY_SELECTOR)].some(isClickable) && !hasDeny(scope)) continue;
       if (scope.getAttribute(DATA_PATH_ATTR) === 'missing' || !scope.hasAttribute(ID_ATTR)) nodes.push(scope);
     }
@@ -647,7 +647,7 @@ function unreadableChatNodes() {
   return nodes;
 }
 
-// Counts a chat card only after it stays unreadable across scans for UNREADABLE_DEBOUNCE_MS, and clears once clean or gone
+// チャットカードは、スキャンをまたいで UNREADABLE_DEBOUNCE_MS の間読めないままの場合にだけ数え、きれいに読めるか消えればクリアする
 function syncUnreadable(now, tracking) {
   const current = new Set(tracking ? unreadableChatNodes() : []);
   for (const node of unreadableSince.keys()) if (!current.has(node)) unreadableSince.delete(node);
@@ -658,7 +658,7 @@ function syncUnreadable(now, tracking) {
     if (count === lastUnreadable.count && now - lastUnreadable.at < UNREADABLE_REFRESH_MS) return;
     lastUnreadable = { count, at: now };
     const raw = (document.documentElement.getAttribute('lang') || document.documentElement.lang || '').trim();
-    // The value ends up in the report link, so keep only language codes
+    // その値は報告リンクに入るため、言語コードだけに保つ
     const lang = LANG_CODE_RE.test(raw) ? raw : '';
     chrome.storage.local.set({ unreadable: { count, lastSeen: now, lang } }).catch(() => {});
   } else if (lastUnreadable.count > 0) {
@@ -672,12 +672,12 @@ function bannerText() {
   return el ? labelOf(el) : '';
 }
 
-// 把別的聊天室來的審批叫出來；叫出來都不信任的話，同一批 10 分鐘內不再點
+// 他のチャットから来た承認を呼び出す。呼び出しても信頼できない場合は、同じ組を10分以内に再クリックしない
 function openBackgroundApproval(now, signature, hidden) {
   if (!signature || (signature === blockedBanner.text && now - blockedBanner.at < REVIEW_BLOCK_MS)) return;
   const target = backgroundEntry(hidden);
   if (!target) return;
-  // 剛點頭像打開面板、接著切到核可頁的話不用等
+  // アバターをクリックしてパネルを開いた直後に承認タブへ切り替える場合は待つ必要はない
   const followUp = target.matches('button[aria-pressed]') && signature === lastClickedBanner;
   if (now - lastReviewAt < REVIEW_RETRY_MS && !followUp) return;
   lastReviewAt = now;
@@ -685,8 +685,8 @@ function openBackgroundApproval(now, signature, hidden) {
   target.click();
 }
 
-// 有「N 項工作需要檢閱」就點檢閱。這個聊天室自己也有卡在等時 muse 不顯示這個提示，
-// 這時右側面板開著就切到核可頁，關著就點頭像打開（會停在上次的分頁，下一輪再切）
+// 「N 件の作業が確認待ちです」とあれば「確認」をクリックする。このチャット自身にも待機中のカードがあるとき muse はこの提示を表示しないため、
+// その場合は右側パネルが開いていれば承認タブへ切り替え、閉じていればアバターをクリックして開く（前回のタブで止まるため、次のラウンドで切り替える）
 function backgroundEntry(hidden) {
   const review = document.querySelector(`${BACKGROUND_SURFACE_SELECTOR} button`);
   if (review && isClickable(review)) return review;
@@ -697,7 +697,7 @@ function backgroundEntry(hidden) {
   return avatar && isClickable(avatar) ? avatar : null;
 }
 
-// content script 裡多個地方會同時改 local storage，排隊寫入避免互相蓋掉
+// content script 内の複数箇所が同時に local storage を変更するため、書き込みをキューに入れて互いに上書きしないようにする
 function updateLocal(defaults, fn) {
   writeQueue = writeQueue
     .then(() => (contextAlive() ? chrome.storage.local.get(defaults) : null))
@@ -708,7 +708,7 @@ function updateLocal(defaults, fn) {
     .catch(() => {});
 }
 
-// A spent key leaves usedOnce once storage drops it, so a later "just this once" for the same card works again
+// 使用済みキーは、ストレージがそれを落とすと usedOnce を離れるため、同じカードに対する後の「今回だけ」が再び機能する
 function forgetUsedOnce() {
   for (const key of usedOnce) if (!allowOnce.includes(key)) usedOnce.delete(key);
 }
