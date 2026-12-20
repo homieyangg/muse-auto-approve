@@ -1,16 +1,16 @@
 'use strict';
 
-// "Trust" on a recent-activity row: which rows offer it, and undoing the one rule a click changed. The rule comes from the
-// input content.js froze when the card was listed in Waiting (entry.waitingInput). A website row saves the Waiting list's
-// site rule for that card (AAM.ruleChange); an action or upload row saves a rule with no title, which matches its
-// permission type (and an upload's site, with or without www) only. Saving goes through the page's saveSettings
+// 最近の活動行での「Trust」：どの行がそれを提示するか、および1回のクリックが変更した1つのルールを取り消すこと。そのルールは、
+// カードが待機リストに載ったときに content.js が凍結した入力（entry.waitingInput）から来る。ウェブサイト行はそのカードに対する待機リストの
+// サイトルールを保存する（AAM.ruleChange）。動作行やアップロード行はタイトルなしのルールを保存し、その
+// 権限種別（およびアップロードのサイト、www の有無を問わない）だけで照合する。保存はページの saveSettings を通る
 const AAT = (() => {
   const aam = typeof AAM !== 'undefined' ? AAM : require('./shared.js');
 
   const INPUT_FIELDS = ['key', 'host', 'chat', 'action', 'policy', 'site'];
 
-  // The row's frozen Waiting-list input, or null: never listed in Waiting, written before it was kept, read differently
-  // since (inputChanged), or not the row's own card
+  // その行の凍結された待機リスト入力、または null：待機リストに載ったことがない、保持される前に書かれた、その後
+  // 異なるように読まれた（inputChanged）、またはその行自身のカードではない
   function rowInput(entry) {
     const input = entry.waitingInput;
     if (!input || typeof input !== 'object' || entry.inputChanged) return null;
@@ -19,7 +19,7 @@ const AAT = (() => {
     return input;
   }
 
-  // The Waiting-list scope behind "Any chat" ('any') and "Only <chat>" ('only'); '' when the row has no such choice
+  // 「任意のチャット」（'any'）と「<チャット> のみ」（'only'）の背後にある待機リストのスコープ。そのような選択肢がない行では ''
   function scopeOf(input, pick) {
     if (pick !== 'any' && pick !== 'only') return '';
     if (pick === 'only' && !input.chat) return '';
@@ -34,10 +34,10 @@ const AAT = (() => {
   const listOf = input => (input.host ? 'sites' : 'actions');
   const duplicateIds = rules => new Set(rules.map(r => r.id)).size !== rules.length;
 
-  // Only rows muse's data read as no purchase (rows logged before 1.5.0, and reads without data, have no purchase: false),
-  // whose reads never disagreed. An action or upload row also needs its approval id and its permission type, the same on
-  // the row and the input, an action title for the rule to match the card by, and an upload its site, so no site-less
-  // upload rule is ever saved
+  // muse のデータが購入でないと読んだ行だけ（1.5.0 より前に記録された行や、データなしの読み取りには purchase: false がない）、
+  // かつ読み取りが決して不一致でなかったもの。動作行やアップロード行には、その承認 id と権限種別も要り、それが
+  // 行と入力で同じであり、ルールがカードと照合するための動作タイトル、アップロードにはそのサイトが要る。サイトなしの
+  // アップロードルールが保存されることは決してない
   function eligible(entry) {
     const input = rowInput(entry);
     if (!input || entry.mixed || entry.purchase !== false || aam.isPurchase(entry) || aam.isPurchase(input)) return false;
@@ -46,15 +46,15 @@ const AAT = (() => {
     return input.policy !== aam.UPLOAD_POLICY || (!!input.site && input.site === entry.site);
   }
 
-  // Whether the card would be clicked without asking today: the guard's mode rule (Allow everything covers websites and
-  // uploads, and actions only with includeActions on) or a trust rule
+  // そのカードが今日、尋ねずにクリックされるかどうか：guard のモードルール（「すべて許可」はウェブサイトと
+  // アップロードをカバーし、動作は includeActions がオンの場合だけ）または信頼ルール
   function covered(settings, entry) {
     const input = rowInput(entry);
     return (settings.mode === 'all' && !!(input.host || input.site || settings.includeActions)) || aam.isTrusted(settings, input);
   }
 
-  // The patch for one scope: the Waiting list's site rule, or the permission-type rule (title '', policy, upload site,
-  // chats [] or [chat])
+  // 1つのスコープに対するパッチ：待機リストのサイトルール、または権限種別ルール（タイトル ''、policy、アップロードのサイト、
+  // chats [] または [chat]）
   function rulePatch(settings, input, scope) {
     if (input.host) return aam.ruleChange(settings, input, scope);
     const chat = scope === 'actionChat' ? input.chat : '';
@@ -63,8 +63,8 @@ const AAT = (() => {
 
   const canon = rule => JSON.stringify(Object.keys(rule).sort().map(k => [k, rule[k]]));
 
-  // The settings patch for a scope and the record of the one rule it changed (prev null when it added the rule).
-  // change is null only if the patch changed no rule
+  // あるスコープに対する設定パッチと、それが変更した1つのルールの記録（ルールを追加した場合は prev null）。
+  // change が null なのは、パッチがどのルールも変更しなかった場合だけ
   function planFor(settings, input, scope, key) {
     const patch = rulePatch(settings, input, scope);
     const list = listOf(input);
@@ -76,16 +76,16 @@ const AAT = (() => {
     return { patch, change };
   }
 
-  // Whether the row's permission type (its own or its Waiting-list input's) was ever seen on a purchase card. purchased lists
-  // the types marked as seen on purchases. Covers what per-row history can lose: rows of one approval written by several tabs,
-  // under other keys, or evicted from the log
+  // その行の権限種別（行自身の、または待機リスト入力のもの）が購入カードで見られたことがあるかどうか。purchased は
+  // 購入として印付けられた種別を列挙する。行ごとの履歴が失い得るものをカバーする：複数のタブで、別のキーの下で書かれた1件の承認の行や、
+  // ログから追い出された行
   function boughtType(entry, purchased) {
     const list = purchased instanceof Set ? purchased : new Set(Array.isArray(purchased) ? purchased : []);
     return [entry.policy, rowInput(entry)?.policy].some(p => !!p && list.has(p));
   }
 
-  // A list with duplicate ids (an imported file, say) can't tie Undo to one rule, so it gets no button. Nor does a row whose
-  // "Any chat" would change no rule, or whose permission type was seen on a purchase card
+  // 重複した id を持つリスト（インポートされたファイルなど）は Undo を1つのルールに結び付けられないため、ボタンを持たない。行の
+  // 「任意のチャット」がどのルールも変更しない場合や、その権限種別が購入カードで見られた場合も同様
   function trustable(settings, entry, purchased = []) {
     if (!eligible(entry) || covered(settings, entry) || boughtType(entry, purchased)) return false;
     const input = rowInput(entry);
@@ -93,7 +93,7 @@ const AAT = (() => {
     return !!planFor(settings, input, scopeOf(input, 'any'), entry.key)?.change;
   }
 
-  // Newest first; only the newest entry of each card gets the button
+  // 新しい順。各カードの最新の項目だけがボタンを持つ
   function offers(settings, log, purchased = []) {
     const bought = new Set(Array.isArray(purchased) ? purchased : []);
     const seen = new Set();
@@ -106,7 +106,7 @@ const AAT = (() => {
     return out;
   }
 
-  // The plan for a pick, or null when the row offers nothing for it
+  // 選択に対する計画、またはその行が何も提示しない場合は null
   function trustPlan(settings, entry, pick, purchased = []) {
     if (!trustable(settings, entry, purchased)) return null;
     const input = rowInput(entry);
@@ -114,7 +114,7 @@ const AAT = (() => {
     return scope ? planFor(settings, input, scope, entry.key) : null;
   }
 
-  // The inverse of one trust click, only while that rule is still exactly as the click left it; null otherwise
+  // 1回の trust クリックの逆操作。そのルールがクリックが残した状態とまったく同じである間だけ。そうでなければ null
   function undoPatch(settings, change) {
     const rules = settings[change.list] || [];
     const hits = rules.filter(r => r.id === change.id);
@@ -123,20 +123,20 @@ const AAT = (() => {
     return { [change.list]: rules.map(r => (r.id === change.id ? change.prev : r)) };
   }
 
-  // a.example and www.a.example are one site to the matcher, so the label drops the www. A host that still starts with
-  // www after that (www.www.a.example) matches only itself and is shown as is
+  // a.example と www.a.example はマッチャにとって1つのサイトなので、ラベルは www を落とす。その後もまだ
+  // www で始まるホスト（www.www.a.example）はそれ自身とだけ一致し、そのまま表示される
   function shownHost(host) {
     const b = aam.bareHost(host || '');
     return b.startsWith('www.') ? host : b;
   }
 
-  // Action and upload rows keep main's label
+  // 動作行とアップロード行は main のラベルを保持する
   function rowLabel(entry, t) {
     return aam.cardLabel(entry.host ? { ...entry, host: shownHost(entry.host) } : entry, t);
   }
 
-  // Per shown entry: 'trusted' (undo on the first shown row of the card, while the rule is untouched since the click),
-  // 'offer' (open when its scope buttons show) or ''. Purchase rows sharing the card key never show Trusted
+  // 表示される項目ごと：'trusted'（そのカードの最初に表示される行での取り消し。クリック以来ルールが手付かずの場合）、
+  // 'offer'（スコープボタンが表示されるとき開く）、または ''。カードキーを共有する購入行は Trusted を決して表示しない
   function rowStates(settings, log, shown, { last = null, openKey = '', purchased = [] } = {}) {
     const offered = offers(settings, log, purchased);
     const undoable = !!last && !!undoPatch(settings, last);
@@ -152,10 +152,10 @@ const AAT = (() => {
     return out;
   }
 
-  // Row controls for the popup and the options page. settings() is the page's current copy, which its onChanged listener
-  // keeps fresh; save is the page's saveSettings, the writer the Waiting list uses; purchased() is the page's current copy
-  // of the purchase types and storedPurchased() reads them afresh. The undo record lives until the next trust click
-  // or the page closes
+  // ポップアップと設定ページのための行コントロール。settings() はページの現在のコピーで、その onChanged リスナーが
+  // 最新に保つ。save はページの saveSettings で、待機リストが使う書き手。purchased() はページの現在のコピーで、
+  // storedPurchased() はそれらを新たに読み取る。取り消し記録は次の trust クリックまで、
+  // またはページが閉じるまで存続する
   function controls({ t, settings, save, render, purchased = () => [], storedPurchased = async () => [] }) {
     let openKey = '';
     let last = null;
@@ -181,11 +181,11 @@ const AAT = (() => {
 
     async function pick(entry, choice) {
       openKey = '';
-      // A tab may have stored the row's type moments ago, before the page's copy caught up: a listed type saves nothing
+      // あるタブが、その行の種別をほんの少し前に保存した可能性があり、ページのコピーが追いつく前である：列挙された種別は何も保存しない
       try {
         clickTimeBought = await storedPurchased();
       } catch {
-        // Fail closed: an unreadable list saves nothing, and the row's types count as purchases until the page closes
+        // フェイルクローズ：読み取れないリストは何も保存せず、その行の種別はページが閉じるまで購入として数える
         unverified = [...unverified, entry.policy, rowInput(entry)?.policy].filter(Boolean);
         return render();
       }
@@ -218,7 +218,7 @@ const AAT = (() => {
       return wrap;
     }
 
-    // Changed elsewhere since the click: nothing is written and the row keeps Trusted, without Undo
+    // クリック以降に別の場所で変更された：何も書かれず、その行は Undo なしで Trusted のままになる
     function undoButton(className) {
       return button(className, t('undo'), async () => {
         const patch = last && undoPatch(settings(), last);

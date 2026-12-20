@@ -1,8 +1,8 @@
 'use strict';
 
-// 設定頁可以強制指定介面語言，chrome.i18n 只跟著瀏覽器，所以自己讀 _locales
+// 設定ページでは UI言語を強制指定できる。chrome.i18n はブラウザに追随するだけなので、_locales を自分で読む
 const I18N = (() => {
-  // Single source of truth for supported UI languages; order matches the options selector.
+  // 対応 UI 言語の唯一の情報源。順序は設定のセレクタと一致する。
   const LANGUAGES = Object.freeze([
     Object.freeze({ code: 'zh_TW', htmlLang: 'zh-Hant', dateLocale: 'zh-TW', label: '繁體中文', match: /^zh(?![-_](?:cn|sg|hans)(?:$|[-_]))/i }),
     Object.freeze({ code: 'zh_CN', htmlLang: 'zh-Hans', dateLocale: 'zh-CN', label: '简体中文', match: /^zh[-_](?:cn|sg|hans)(?:$|[-_])/i }),
@@ -44,7 +44,7 @@ const I18N = (() => {
     for (const el of root.querySelectorAll('[data-i18n-aria-label]')) el.setAttribute('aria-label', t(el.dataset.i18nAriaLabel));
   }
 
-  // 「剛剛」「5 分鐘前」這種相對時間，超過一天就顯示日期
+  // 「たった今」「5分前」のような相対時刻。1日を超えたら日付を表示する
   function ago(ts) {
     const min = Math.floor((Date.now() - ts) / 60000);
     if (min < 1) return t('justNow');

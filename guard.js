@@ -1,13 +1,13 @@
 'use strict';
 
-// Decides whether the content script may click a card's allow button without the user
+// content script がユーザーを介さずにカードの許可ボタンをクリックしてよいかを決める
 const AAG = (() => {
   const aam = typeof AAM !== 'undefined' ? AAM : require('./shared.js');
 
-  // "Allow everything" approves website cards, including browser uploads to a site; posts and other actions are public and
-  // can't be undone, so they need the separate switch. Checkouts and purchases are only approved when the user picks "just this once".
-  // card.purchase is null when bridge.js gave no fresh answer for the card: an action card may then be a checkout
-  // whose wording the text rule misses, so only website cards keep the usual rules
+  // 「すべて許可」はウェブサイトカードを承認する。サイトへのブラウザアップロードを含む。投稿やその他の動作は公開され
+  // 取り消しできないため、別のスイッチが要る。チェックアウトと購入は、ユーザーが「今回だけ」を選んだときにだけ承認される。
+  // card.purchase は、bridge.js がそのカードについて新しい答えを出さなかった場合に null になる：その場合、動作カードはチェックアウトの
+  // 可能性があり、その文言をテキストルールが見逃すことがあるため、通常のルールを保持するのはウェブサイトカードだけである
   function canAutoApprove(settings, card, onceOnly) {
     if (onceOnly) return true;
     if (aam.isPurchase(card)) return false;
@@ -15,7 +15,7 @@ const AAG = (() => {
     return (settings.mode === 'all' && !!(card.host || card.site || settings.includeActions)) || aam.isTrusted(settings, card);
   }
 
-  // Combines the fresh answers for a combined-card item and its parent card (true, false, or null for no answer)
+  // まとめカードの項目とその親カードに対する新しい答えを組み合わせる（true、false、または答えなしの null）
   function combinePurchase(answers) {
     if (answers.includes(true)) return true;
     return answers.includes(null) ? null : false;

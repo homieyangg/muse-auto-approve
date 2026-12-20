@@ -115,14 +115,14 @@ function renderHome() {
   $('#rate').hidden = !showRate();
 }
 
-// 說明這張卡為什麼沒有自動按：購買卡永遠要人工決定；「全部允許」預設不含發文這類動作
+// このカードが自動で押されなかった理由を説明する：購入カードは常に人の判断が必要。「すべて許可」の既定には投稿のような動作は含まれない
 function pendingReason(item) {
   if (AAM.isPurchase(item)) return 'reasonPurchase';
   if (settings.mode === 'all' && !item.host && !item.site && !settings.includeActions) return 'reasonAction';
   return '';
 }
 
-// 結帳、購買的卡插件不會自動按，只給「只允許這一次」
+// チェックアウト・購入のカードは拡張が自動では押さず、「1回だけ許可」だけを与える
 function scopeOptions(item) {
   if (AAM.isPurchase(item)) return ['once'];
   const scopes = [];
@@ -170,7 +170,7 @@ function renderPending() {
   $('#pending-empty').hidden = items.length > 0;
 }
 
-// 依選的範圍加進信任清單；「只允許這一次」交給 content script 按掉那張卡，但不記住
+// 選んだ範囲に応じて信頼リストへ追加する。「1回だけ許可」は content script にそのカードを押させるが、記憶はしない
 async function allowPending(item, scope) {
   resolved.add(item.key);
   if (scope === 'once') {
@@ -249,7 +249,7 @@ function renderChats() {
 
 const trustControls = AAT.controls({ t, settings: () => settings, save: saveSettings, render: () => renderLog(), purchased: () => AAM.purchasePoliciesIn(local), storedPurchased: () => chrome.storage.local.get(null).then(AAM.purchasePoliciesIn) });
 
-// The result sits under the label so the Trust button fits on the right
+// 結果はラベルの下に置かれ、Trust ボタンが右側に収まるようにする
 function logRow(entry, { state, undo, open }) {
   const el = document.createElement('div');
   el.className = 'row';
@@ -345,8 +345,8 @@ function bind() {
 }
 
 (async () => {
-  // Subscribed before the first load: a change landing between its reads (a purchase type stored after the local
-  // snapshot, say) triggers one more load once the page is drawn
+  // 最初の読み込み前に購読する：その読み取りの間に着地する変更（ローカル
+  // スナップショットの後に保存された購入種別など）があると、ページが描画された時点で再読み込みが一度走る
   let ready = false;
   let missed = false;
   chrome.storage.onChanged.addListener(async () => {

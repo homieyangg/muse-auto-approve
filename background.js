@@ -8,7 +8,7 @@ const DEFAULT_ICON = { 16: 'icons/icon16.png', 32: 'icons/icon32.png' };
 let sessionQueue = Promise.resolve();
 let setupRun = null;
 
-// 1.0.0 的設定放在 local；sync 還沒有模式的話沿用「全部允許」，讓升級後行為不變
+// 1.0.0 の設定は local に置く。sync にまだモードがなければ「すべて許可」のままにし、アップグレード後も動作が変わらないようにする
 async function migrateFromV1(local, mode) {
   if (!mode) await chrome.storage.sync.set({ mode: 'all', enabled: local.enabled ?? true, preferAlways: local.preferAlways ?? true });
   const log = (local.log || []).map(e => {
@@ -20,7 +20,7 @@ async function migrateFromV1(local, mode) {
   await chrome.storage.local.remove(['enabled', 'preferAlways', 'count']);
 }
 
-// 用資料判斷是新安裝還是從 1.0.0 升級，不看 onInstalled 的 reason：命令列載入的未封裝插件每次重開瀏覽器都會收到 install
+// onInstalled の reason ではなくデータで、新規インストールか 1.0.0 からのアップグレードかを判断する：コマンドラインから読み込んだ未パッケージ拡張は、ブラウザを再起動するたびに install を受け取るため
 async function ensureSetup() {
   const [{ mode }, local] = await Promise.all([chrome.storage.sync.get('mode'), chrome.storage.local.get(null)]);
   const legacy = ['count', 'enabled', 'preferAlways'].some(k => k in local) || (local.log || []).some(e => !e.result);
@@ -51,7 +51,7 @@ async function checkVersionNews(local, existingUser) {
   if (Object.keys(patch).length) await chrome.storage.local.set(patch);
 }
 
-// Draw the toolbar icon with a top-right blue dot (#0866ff) and a transparent cutout ring so it reads on light and dark toolbars.
+// ツールバーアイコンを描く。右上に青いドット（#0866ff）と透明な切り抜きリングを付け、ライト／ダークどちらのツールバーでも読めるようにする。
 async function iconWithDot(size) {
   const res = await fetch(chrome.runtime.getURL(DEFAULT_ICON[size]));
   const bmp = await createImageBitmap(await res.blob());
@@ -86,7 +86,7 @@ async function refreshIcon() {
   await chrome.action.setIcon({ imageData: { 16: img16, 32: img32 } });
 }
 
-// 啟動時 onInstalled 和 onStartup 可能同時觸發，共用同一次執行，免得開出兩個歡迎頁
+// 起動時に onInstalled と onStartup が同時に発火することがあるため、同じ実行を共有し、ようこそページが2つ開かないようにする
 function runSetup() {
   setupRun = setupRun || ensureSetup().finally(() => { setupRun = null; });
   return setupRun.then(() => Promise.all([refreshBadge(), refreshIcon()])).catch(e => console.error('[MAA] setup failed', e));
@@ -103,7 +103,7 @@ async function refreshBadge() {
   await chrome.action.setBadgeText({ text: count ? String(count) : '' });
 }
 
-// 每個分頁各自回報看到的等你決定，排隊寫入避免兩個分頁同時回報時互相蓋掉
+// 各タブが「あなたの判断待ち」として見た分をそれぞれ報告する。書き込みはキューに入れ、2つのタブが同時に報告しても互いに上書きしないようにする
 function setTabPending(tabId, items) {
   sessionQueue = sessionQueue
     .then(async () => {
