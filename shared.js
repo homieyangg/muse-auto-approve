@@ -1,19 +1,19 @@
 'use strict';
 
-// popup、設定頁、背景和 content script 共用的設定結構與判斷規則
+// popup、設定ページ、背景、content script で共有される設定構造と判断ルール
 const AAM = (() => {
   const SETTINGS_DEFAULTS = { enabled: true, mode: 'trusted', preferAlways: true, openBackground: true, includeActions: false, lang: 'auto', sites: [], chats: [], actions: [] };
   const LOCAL_DEFAULTS = { log: [], allowOnce: [], dismissed: [], approvals: 0, installedAt: 0, ratingDismissed: false, museChats: [], unreadable: { count: 0, lastSeen: 0, lang: '' }, lastVersion: '', newsVersion: '' };
   const LOG_LIMIT = 200;
-  // Each permission type seen on a purchase card is its own local key, so writes from several tabs never overwrite
-  // each other
+  // 購入カードで見られた各権限種別はそれぞれ独立したローカルキーなので、複数のタブからの書き込みが互いに上書きすることは
+  // 決してない
   const PURCHASE_KEY_PREFIX = 'purchasePolicy:';
   const STORE_URL = 'https://chromewebstore.google.com/detail/hbcimibdadjhancbpjibbhnhlcflmoii';
   const REPO_URL = 'https://github.com/homieyangg/muse-auto-approve';
 
   const INVISIBLE_RE = /[‎‏⁦-⁩]/g;
   const HOST_RE = /(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}/i;
-  // 來源：副聊天室寫「此任務來自…」，排程任務寫「這是針對排定的…任務」，排程名稱也當成聊天室，才能用信任清單涵蓋
+  // 出所：サイドチャットは「このタスクは…から」と書き、スケジュール済みタスクは「これは予定された…のタスクです」と書く。スケジュール名もチャットとして扱い、信頼リストでカバーできるようにする
   // 日本語は「このタスクは…から」「予定されたタスク「…」」のような言い回しになる
   const CHAT_RES = [
     /此任務來自([^。]*)。/, /此任务来自([^。]*)。/, /這是針對排定的([^。]*)任務。/, /这是预定任务([^。]*)。/,
@@ -22,10 +22,10 @@ const AAM = (() => {
     /(?:予定|スケジュール)されたタスク[「『“"]([^」』”"]+)[」』”"]/,
   ];
   const QUOTED_RE = /[「『“"]([^」』”"]+)[」』”"]/;
-  // English verbs need word boundaries, otherwise the "Browser" connector name in browser cards reads as "browse"
+  // 英語の動詞には単語境界が要る。さもないとブラウザカード内の「Browser」というコネクタ名が「browse」と読めてしまう
   // 日本語のサイト審批は「example.com にアクセスしますか？」のように動詞が漢字かな混じりになる
   const ACCESS_RE = /(存取|訪問|访问|開啟|打開|打开|前往|瀏覽|浏览|アクセス|閲覧|接続|開く|開きます|\b(?:access|visit|open|browse)\b)/i;
-  // muse scopes browser upload approvals to the destination site ("Always allow uploads to this site")
+  // muse はブラウザアップロード承認を送信先サイトにスコープする（「このサイトへのアップロードを常に許可」）
   const UPLOAD_POLICY = 'connector.browser.page.upload';
   const PURCHASE_RE = /(結帳|下訂單|購買|结账|结帐|下单|购买|想买|購入|注文|決済|支払|チェックアウト|買う|check ?out|place (?:an )?order|purchase|\bbuy\b)/i;
 
@@ -35,7 +35,7 @@ const AAM = (() => {
   // 「すべてを常に許可」はコネクター全体を許可する広い操作なので、英語・中国語と同じく対象外にする
   const ALWAYS_RE = /^(?:一律允許|永久允許|總是允許|始終允許|永遠允許|一律允许|永久允许|总是允许|始终允许|always allow|allow always)|^(?!.*すべて).*常に許可(?:する)?$/i;
   const ONCE_RE = /^(?:(?:允許|允许|allow)(?: ?(?:一次|本次|此次|once|this time))?|許可(?:する)?|(?:1|一)回だけ許可(?:する)?|今回(?:だけ|のみ)?許可(?:する)?|一度だけ許可(?:する)?)$/i;
-  // 連接器動作卡的拒絕鈕是「不要＋動作」，例如寄信卡的「不要傳送」，簡體是「不发送」；日本語は「許可しない」「承認しない」「却下」「拒否」
+  // コネクタ動作カードの拒否ボタンは「不要＋動作」の形（例：メール送信カードの「不要傳送」）で、簡体字は「不发送」。日本語は「許可しない」「承認しない」「却下」「拒否」
   // キャンセル / やめる は通常のダイアログにもあるため、拒否ボタンとして扱わない
   const DENY_RE = /^(?:拒絕|拒绝|不允許|不允许|不要|不发|封鎖|阻擋|deny|reject|block|decline|don['’]t |do not |(?:この(?:サイト|タスク)を)?(?:許可|承認)しない|却下(?:する)?|拒否(?:する)?)/i;
   // カード本文にサイト・権限・許可の話が出ているか。DOM 標記が無いときの誤クリック防止に使う
@@ -43,13 +43,13 @@ const AAM = (() => {
   // 右側面板の分頁按鈕は「承認」「承認待ち」。「許可」は他のボタンにもあるため使わない
   const APPROVALS_TAB_RE = /^(?:核可工具|批准|approvals|承認(?:待ち)?)$/i;
 
-  // Button options read by bridge.js from muse's decisionOptions. Always-allow is a whitelist: anything muse adds later,
-  // or anything wider than one site, is never picked as always
+  // bridge.js が muse の decisionOptions から読むボタンの選択肢。「常に許可」はホワイトリスト方式：muse が後から追加するものや、
+  // 1つのサイトより広いものは、常に許可として選ばれることは決してない
   const ALWAYS_SCOPES = ['destination', 'destination_domain'];
   const BROAD_LABEL_KINDS = ['allow_all_web_access_for_this_task'];
   const BROAD_SCOPES = ['connector_all_actions'];
 
-  // Returns 'always', 'once', 'deny', or '' for an option nobody may auto-pick
+  // 選択肢について 'always'、'once'、'deny'、または誰も自動で選んではいけない場合は '' を返す
   function optionRole({ kind, labelKind, scope } = {}) {
     if (kind === 'deny' || kind === 'deny_always') return 'deny';
     if (BROAD_LABEL_KINDS.includes(labelKind) || BROAD_SCOPES.includes(scope)) return '';
@@ -62,10 +62,10 @@ const AAM = (() => {
     return '';
   }
 
-  // candidates: clickable buttons in DOM order as { el, text, primary, menu, kind, labelKind, scope }.
-  // state is bridge.js's read of a chat card: 'clean' picks by the whitelist; 'anomalous' (options read, but a button belongs
-  // to another approval, a key does not map, the sources disagree or a fiber can't be confirmed) picks only a confirmed once
-  // button; '' means no data and main's text rules. Returns null when nothing can be clicked
+  // candidates: DOM 順のクリック可能なボタンで、{ el, text, primary, menu, kind, labelKind, scope } の形。
+  // state は bridge.js によるチャットカードの読み取り：'clean' はホワイトリストで選ぶ。'anomalous'（選択肢は読めたが、ボタンが
+  // 別の承認に属する、キーが対応しない、ソース間で不一致、fiber を確認できない）は、確認済みの once ボタン
+  // だけを選ぶ。'' はデータなしで main のテキストルール。クリックできるものがなければ null を返す
   function pickAllowButtons(candidates, state = '') {
     let always = null, once = null;
     for (const c of candidates) {
@@ -80,25 +80,25 @@ const AAM = (() => {
     return always || once ? { always, once, data: !!state, state } : null;
   }
 
-  // The chat copy of muse's task-wide web-access card ("always ask" network default) takes the text rules its panel copy
-  // takes, as 1.4.0 did on both. Only when bridge.js read it 'clean' as one tool.web_fetch approval, it has no menu, and every
-  // button is marked: exactly one allow_once of all web access for the task, no scope, and the rest deny. buttons are the
-  // card's buttons as { kind, labelKind, scope }, kind '' when unmarked
+  // muse のタスク全体のウェブアクセスカード（「常に確認」ネットワーク既定）のチャット側コピーは、パネル側コピーが受ける
+  // テキストルールを受ける。1.4.0 が両方でそうしていたのと同じ。bridge.js がそれを1つの tool.web_fetch 承認として 'clean' に読み、メニューがなく、すべての
+  // ボタンがマークされている場合に限る：タスクの全ウェブアクセスに対する allow_once がちょうど1つ、スコープなし、残りは deny。buttons は
+  // カードのボタンを { kind, labelKind, scope } としたもので、マークされていないものは kind ''
   function takesTextRules({ state, policy, menu, buttons }) {
     if (state !== 'clean' || policy !== 'tool.web_fetch' || menu || !buttons.length) return false;
     const grants = buttons.filter(b => b.kind === 'allow_once' && b.labelKind === 'allow_all_web_access_for_this_task' && !b.scope);
     return grants.length === 1 && buttons.every(b => grants.includes(b) || optionRole(b) === 'deny');
   }
 
-  // The button to click for the setting. Once data has been read, "once" never falls back to an always button
+  // 設定に対してクリックするボタン。データが一度読まれた後は、「once」が常に許可ボタンへフォールバックすることは決してない
   function clickTarget(buttons, preferAlways) {
     if (!buttons) return null;
     if (preferAlways) return buttons.always || buttons.once;
     return buttons.once || (buttons.data ? null : buttons.always);
   }
 
-  // Right before a click, the pick made on fresh attributes must match the earlier one: same card state and the target
-  // still in the same role
+  // クリック直前、新しい属性でなされた選択は以前のものと一致しなければならない：同じカード状態で、対象が
+  // 依然として同じ役割にあること
   function samePick(before, after, target) {
     if (!after || after.state !== before.state) return false;
     const role = b => (target === b.always ? 'always' : target === b.once ? 'once' : '');
@@ -109,7 +109,7 @@ const AAM = (() => {
     return (text || '').replace(INVISIBLE_RE, '').replace(/\s+/g, ' ').trim();
   }
 
-  // 使用者貼整串網址或輸入網站都轉成小寫主機名稱，看不懂就回傳空字串
+  // ユーザーが貼り付けた URL 全体も入力したサイトも小文字のホスト名に変換する。読み取れなければ空文字列を返す
   function normalizeHost(input) {
     let s = cleanText(input).toLowerCase().replace(/^\*\./, '');
     if (/^[a-z][a-z0-9+.-]*:\/\//.test(s)) {
@@ -129,10 +129,10 @@ const AAM = (() => {
     return h === r || (rule.sub && h.endsWith('.' + r));
   }
 
-  // 網站只從標題（第一個問號前）找，而且標題要是「存取某網站」；其他卡（發文、傳訊息）用標題當動作名稱。
-  // 批次卡的子項目沒有問號標題，由呼叫端傳 heading；policy 是 muse 的權限種類（例如 connector.gmail.users.messages.send），
-  // 同一個動作在單張卡和批次卡標題寫法不同，靠它認成同一個
-  // site is the upload destination read by bridge.js; only browser upload cards keep it
+  // サイトはタイトル（最初の疑問符より前）だけから探し、しかもタイトルが「某サイトへのアクセス」でなければならない。他のカード（投稿、メッセージ送信）はタイトルを動作名として使う。
+  // まとめカードの子項目には疑問符付きタイトルがないため、呼び出し側が heading を渡す。policy は muse の権限種別（例：connector.gmail.users.messages.send）で、
+  // 同じ動作でも単一カードとまとめカードでタイトルの書き方が異なるため、それで同一と認識する
+  // site は bridge.js が読んだアップロード送信先。ブラウザアップロードカードだけがそれを保持する
   function parseCard(text, heading, policy, site) {
     const t = cleanText(text);
     const title = (heading ? cleanText(heading) : t.split(/[？?]/)[0]).slice(0, 120);
@@ -155,45 +155,45 @@ const AAM = (() => {
     return `${card.site ? `${subject}@${card.site}` : subject}|${card.chat}`;
   }
 
-  // Name shown in the popup and settings for a card, log entry, or action rule
+  // ポップアップと設定で、カード、ログ項目、動作ルールについて表示される名前
   function cardLabel(item, t) {
     if (item.site) return t(item.sub ? 'uploadToWithSub' : 'uploadTo', item.site);
     return item.host || item.action || item.title || '';
   }
 
-  // Name shown for an action rule in the popup and settings. A rule with no title (saved from an activity row) matches by
-  // permission type only, so it is named by it
+  // ポップアップと設定で動作ルールについて表示される名前。タイトルのないルール（活動行から保存されたもの）は
+  // 権限種別だけで照合するため、それで名付けられる
   function actionLabel(rule, t) {
     if (rule.title || !rule.policy) return cardLabel(rule, t);
     if (rule.site) return t(rule.sub ? 'permissionTypeUploadWithSub' : 'permissionTypeUpload', rule.site, rule.policy);
     return t('permissionType', rule.policy);
   }
 
-  // 符合任一條就信任：信任的聊天室；信任的網站或動作（不限聊天室，或來源是它限定的聊天室）。動作有權限種類就比權限種類，否則比標題
+  // いずれか1つに一致すれば信頼する：信頼済みチャット。信頼済みサイトまたは動作（チャット不問、または出所がその限定チャットであること）。動作に権限種別があれば権限種別で、なければタイトルで比較する
   function isTrusted(settings, card) {
     if (card.chat && settings.chats.some(c => c.on && c.name === card.chat)) return true;
     const scoped = rule => rule.on && (!rule.chats.length || rule.chats.includes(card.chat));
     if (card.host) return settings.sites.some(s => scoped(s) && hostMatches(s, card.host));
-    // An action rule with a site only covers uploads to that site (and its subdomains when sub is on); rules without one cover every site
+    // サイトを持つ動作ルールは、そのサイト（sub がオンならそのサブドメインも）へのアップロードだけをカバーする。サイトのないルールはすべてのサイトをカバーする
     const sameSite = a => !a.site || hostMatches({ host: a.site, sub: !!a.sub }, card.site || '');
-    // A rule with no title (saved from an activity row) matches by permission type only
+    // タイトルのないルール（活動行から保存）は権限種別だけで照合する
     const sameAction = a => sameSite(a) && ((!!a.title && a.title === card.action) || (!!a.policy && a.policy === card.policy));
     return !!card.action && (settings.actions || []).some(a => scoped(a) && sameAction(a));
   }
 
-  // 結帳、下單、購買的卡會花到錢，不管信任設定都不自動按，只接受使用者在 popup 按的「只允許這一次」
-  // card.purchase comes from muse's approval data (bridge.js) and holds in any language; the wording is only a fallback
+  // チェックアウト、注文、購入のカードはお金がかかるため、信頼設定にかかわらず自動では押さず、ユーザーが popup で押す「1回だけ許可」だけを受け付ける
+  // card.purchase は muse の承認データ（bridge.js）から来て、どの言語でも成り立つ。文言はフォールバックにすぎない
   function isPurchase(card) {
     if (card.purchase) return true;
     return !card.host && PURCHASE_RE.test(card.title || card.action || '');
   }
 
-  // The local storage key that marks policy as seen on a purchase card
+  // 購入カードで見られたものとして policy を印付けるローカルストレージのキー
   function purchaseKey(policy) {
     return PURCHASE_KEY_PREFIX + encodeURIComponent(policy);
   }
 
-  // The permission types marked in a chrome.storage.local snapshot (get(null)); keys that don't decode are skipped
+  // chrome.storage.local のスナップショット（get(null)）に印付けられた権限種別。デコードできないキーはスキップされる
   function purchasePoliciesIn(stored) {
     const out = [];
     for (const [key, value] of Object.entries(stored || {})) {
@@ -209,7 +209,7 @@ const AAM = (() => {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   }
 
-  // 加網站規則；同一個網站已經有規則時合併，不重複新增
+  // サイトルールを追加する。同じサイトに既にルールがあればマージし、重複して追加しない
   function addSiteRule(sites, host, { sub = false, chat = '' } = {}) {
     const next = sites.map(s => ({ ...s, chats: [...s.chats] }));
     const found = next.find(s => bareHost(s.host) === bareHost(host));
@@ -221,10 +221,10 @@ const AAM = (() => {
     return next;
   }
 
-  // With a title, merges into a rule with the same site and the same title or policy, as on 1.5.0. Without one (a
-  // permission-type rule from an activity row) it never grows past that permission type in the chats picked or already
-  // covered: it merges only into another rule without a title for the same policy and site and no subdomains (a titled
-  // rule also matches by title), and a rule that was off comes back with the picked chat only
+  // タイトルがある場合、1.5.0 と同様に、同じサイトで同じタイトルまたは policy のルールにマージする。タイトルがない場合
+  // （活動行からの権限種別ルール）、選ばれた、または既にカバーされているチャットにおいてその権限種別を超えて広がることは決してない：
+  // それは、タイトルなしで同じ policy とサイトを持ちサブドメインなしの、別のルールにだけマージする（タイトル付き
+  // ルールはタイトルでも照合する）。そしてオフだったルールは、選ばれたチャットだけで復活する
   function addActionRule(actions, title, { chat = '', policy = '', site = '' } = {}) {
     const next = actions.map(a => ({ ...a, chats: [...a.chats] }));
     const sameTarget = a => (title ? a.title === title || (policy && a.policy === policy) : !a.title && !a.sub && !!policy && a.policy === policy);
@@ -239,9 +239,9 @@ const AAM = (() => {
     return next;
   }
 
-  // The settings patch that trusting a card for this scope saves, shared by the Waiting list and Trust on activity rows.
-  // item is a waiting card: host, chat, action, policy and site as content.js read them. null for scopes that save no
-  // site or action rule
+  // カードを信頼するこのスコープが保存する設定パッチ。待機リストと活動行での Trust で共有される。
+  // item は待機中のカード：content.js が読んだ host、chat、action、policy、site。サイトや動作ルールを
+  // 保存しないスコープでは null
   function ruleChange(settings, item, scope) {
     if (scope === 'site' || scope === 'siteChat') {
       return { sites: addSiteRule(settings.sites, item.host, { chat: scope === 'siteChat' ? item.chat : '' }) };
@@ -252,7 +252,7 @@ const AAM = (() => {
     return null;
   }
 
-  // What log rows of one approval id must agree on. waitingInput is compared as a whole when both rows have one
+  // 1つの承認 id のログ行が一致しなければならないもの。waitingInput は、両行が持つ場合は全体として比較される
   const CONFLICT_FIELDS = ['key', 'host', 'action', 'policy', 'site'];
   const bought = e => e.purchase === true;
 
@@ -261,10 +261,10 @@ const AAM = (() => {
     return !!a.waitingInput && !!b.waitingInput && JSON.stringify(a.waitingInput) !== JSON.stringify(b.waitingInput);
   }
 
-  // Conflicts are kept per approval id, for good, across keys and tabs: when log rows of one approval id disagree on the
-  // card, or one of them is marked changed (or names that id in conflictsWith, a row another approval's read reused), every
-  // row of that id is marked inputChanged; a purchase on one of them makes all of them purchases. Applied to the whole log
-  // by every writer of log rows. Returns the same array when nothing changes
+  // 矛盾は承認 id ごとに、キーとタブをまたいで永久に保持される：1つの承認 id のログ行がカードについて
+  // 不一致の場合、またはそのいずれかが changed と印付けられた（または conflictsWith にその id を名乗り、別の承認の読み取りが再利用した行である）場合、その
+  // id のすべての行に inputChanged と印が付けられる。そのいずれかに購入があればすべてが購入になる。ログ行のすべての
+  // 書き手によってログ全体に適用される。何も変わらなければ同じ配列を返す
   function markConflicts(log) {
     const byId = new Map();
     for (const e of log) if (e.approvalId) byId.set(e.approvalId, [...(byId.get(e.approvalId) || []), e]);
@@ -290,7 +290,7 @@ const AAM = (() => {
     return [...chats, { id: newId(), name, on: true }];
   }
 
-  // 各分頁回報的等你決定合併成一份，同一張卡只留最早的時間
+  // 各タブが報告する「あなたの判断待ち」を1つにマージし、同じカードは最も早い時刻だけを残す
   function mergePending(byTab, dismissed = []) {
     const map = new Map();
     for (const items of Object.values(byTab || {})) {
@@ -308,13 +308,13 @@ const AAM = (() => {
     return [];
   }
 
-  // A rule without a title matches by policy alone, so it needs a whole policy (never cut short), and an upload one its site
+  // タイトルのないルールは policy だけで照合するため、完全な policy が要り（途中で切ってはならない）、アップロードのものはそのサイトが要る
   function permissionRule(a) {
     if (typeof a.policy !== 'string' || !/^\S{1,200}$/.test(a.policy)) return false;
     return a.policy !== UPLOAD_POLICY || (typeof a.site === 'string' && !!normalizeHost(a.site));
   }
 
-  // 匯入的設定只留認得的欄位，型別不對就用預設值
+  // インポートされた設定は認識できるフィールドだけを残し、型が違うものは既定値を使う
   function sanitizeSettings(raw) {
     const out = { ...SETTINGS_DEFAULTS };
     if (!raw || typeof raw !== 'object') return out;
@@ -354,8 +354,8 @@ const AAM = (() => {
     return parts ? `newsItems_${parts[0]}_${parts[1]}` : '';
   }
 
-  // Decide whether an upgrade should show the what's-new notice.
-  // Fresh installs only record lastVersion; 1.4.x upgrades have no lastVersion yet and are detected via existingUser.
+  // アップグレードで新機能のお知らせを表示すべきかを決める。
+  // 新規インストールは lastVersion だけを記録する。1.4.x からのアップグレードにはまだ lastVersion がなく、existingUser で検出される。
   function shouldShowNews({ currentVersion, lastVersion, existingUser, hasNotes }) {
     const cur = parseMajorMinor(currentVersion);
     if (!cur || !hasNotes) return false;

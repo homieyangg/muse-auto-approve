@@ -67,7 +67,7 @@ function check(type, checked, text, onChange, name) {
 const sep = () => (I18N.code === 'en' ? ', ' : '、');
 const sameHost = (a, b) => AAM.hostMatches({ host: a, sub: false }, b);
 
-// 可挑的聊天室：muse 側邊欄記下的，加上信任清單、網站限定的聊天室、紀錄和等你決定裡的
+// 選べるチャット：muse のサイドバーが記録したものに、信頼リスト、サイト限定チャット、履歴、「あなたの判断待ち」にあるものを加えたもの
 function knownChats() {
   const names = [
     ...local.museChats,
@@ -130,7 +130,7 @@ function siteStats(site) {
   return hits.length ? t('siteStats', hits.length, I18N.clock(hits[0].ts)) : t('siteStatsNone');
 }
 
-// 「任何聊天室／只限這些聊天室」加聊天室勾選；chats 是空陣列就代表任何聊天室
+// 「任意のチャット／これらのチャットのみ」にチャットのチェックボックスを加えたもの。chats が空配列なら任意のチャットを表す
 function chatScopeFields(selected, onChange) {
   const options = [...new Set([...selected, ...knownChats()])];
   let only = selected.length > 0;
@@ -288,13 +288,13 @@ function actionEntry(action) {
   return entry;
 }
 
-// Upload rules can change their site and cover its subdomains, e.g. one myworkdayjobs.com rule for every company's Workday host.
-// Compares against the stored rule, not the one the panel was built from, because the panel isn't rebuilt while it has focus
+// アップロードルールはサイトを変更でき、そのサブドメインをカバーする。例：すべての企業の Workday ホストに対する1つの myworkdayjobs.com ルール。
+// パネルが構築された元のルールではなく、保存済みルールと比較する。パネルはフォーカスがある間は再構築されないため
 function uploadSiteFields(action, current) {
   const input = el('input', { className: 'text-input', value: action.site });
   const error = el('p', { className: 'error', textContent: t('siteInvalid'), hidden: true });
   input.addEventListener('change', () => {
-    // The site was removed elsewhere and the rebuild that drops this field fires change on blur; don't write the draft back
+    // サイトが別の場所で削除され、その項目を落とす再構築が blur で change を発火する。ドラフトを書き戻さないこと
     if (!current().site) return;
     const site = AAM.normalizeHost(input.value);
     error.hidden = !!site;
@@ -303,7 +303,7 @@ function uploadSiteFields(action, current) {
     if (site !== current().site) updateAction(action.id, { site });
   });
   const sub = check('checkbox', !!action.sub, t('includeSub'), on => updateAction(action.id, { sub: on }));
-  // Only an unsaved edit in the focused input is kept; otherwise the input follows the stored site
+  // フォーカス中の入力にある未保存の編集だけが保持される。それ以外では入力は保存済みサイトに追随する
   let shown = action.site;
   const refresh = rule => {
     if (document.activeElement !== input || input.value === shown) {
@@ -318,16 +318,16 @@ function uploadSiteFields(action, current) {
 
 function actionStatsText(action) {
   const sameSite = e => !action.site || AAM.hostMatches({ host: action.site, sub: !!action.sub }, e.site || '');
-  // A rule without a title counts the action rows of its permission type
+  // タイトルのないルールは、その権限種別の動作行を数える
   const sameAction = e => (action.title ? e.action === action.title : !e.host && !!action.policy && e.policy === action.policy);
   const hits = local.log.filter(e => e.result === 'allowed' && sameAction(e) && sameSite(e) && Date.now() - e.ts < WEEK_MS);
   return hits.length ? t('siteStats', hits.length, I18N.clock(hits[0].ts)) : t('siteStatsNone');
 }
 
-// The rule shown in the detail panel; renderActions updates it in place so the panel never shows a stale site, scope or heading
+// 詳細パネルに表示されるルール。renderActions がその場で更新するため、パネルが古いサイト、スコープ、見出しを表示することは決してない
 let actionPanel = null;
 
-// What the chat checkboxes were built from: the rule's chats and every chat that can be picked
+// チャットのチェックボックスが何から構築されたか：ルールの chats と、選べるすべてのチャット
 const chatPickKey = action => JSON.stringify([action.chats, [...new Set([...action.chats, ...knownChats()])].sort()]);
 
 function actionDetail(action) {
@@ -356,9 +356,9 @@ function actionDetail(action) {
   ];
 }
 
-// Typing a site and then clicking "Include subdomains" saves the site on mousedown. Redrawing then can shorten the
-// heading and move the checkbox before mouseup, so the click is lost; wait until the button is released
-// Dragging a link ends with pointercancel instead of pointerup
+// サイトを入力してから「サブドメインを含む」をクリックすると、mousedown でサイトが保存される。その後再描画すると
+// 見出しが短くなりチェックボックスが mouseup の前に移動して、クリックが失われることがある。ボタンが離されるまで待つこと
+// リンクのドラッグは pointerup ではなく pointercancel で終わる
 let pointerHeld = false;
 let renderOnRelease = false;
 const releasePointer = () => {
@@ -372,9 +372,9 @@ document.addEventListener('pointerdown', () => { pointerHeld = true; }, true);
 document.addEventListener('pointerup', releasePointer, true);
 document.addEventListener('pointercancel', releasePointer, true);
 
-// 動作只能從審批卡加入，這裡沒有新增表單
-// The same rule is updated in place instead of rebuilt, so the checkbox being clicked survives. The chat checkboxes
-// can't be updated in place, so they are rebuilt when they changed, but not while focus is inside the panel
+// 動作は承認カードからしか追加できない。ここには新規追加フォームはない
+// 同じルールは再構築されずその場で更新されるため、クリック中のチェックボックスが存続する。チャットのチェックボックスは
+// その場で更新できないため、変更があったときに再構築される。ただしパネル内にフォーカスがある間はしない
 function renderActions(force) {
   if (!force && pointerHeld) {
     renderOnRelease = true;
@@ -387,7 +387,7 @@ function renderActions(force) {
   const action = settings.actions.find(a => a.id === selectedAction);
   const focused = $('#action-detail').contains(document.activeElement);
   const sameRule = !force && action && actionPanel?.id === action.id;
-  // A rule that gained or lost its site (import, sync) needs the Site field added or removed, so it's always rebuilt
+  // サイトを得た、または失ったルール（インポート、同期）はサイト欄の追加・削除が要るため、常に再構築される
   if (sameRule && actionPanel.upload === !!action.site && (focused || actionPanel.chatKey === chatPickKey(action))) {
     actionPanel.refresh(action);
     return;
@@ -415,7 +415,7 @@ function logRows(entry, row) {
   return row.open ? [tr, el('tr', { className: 'pick' }, el('td', { colSpan: 5 }, trustControls.pickButtons(entry)))] : [tr];
 }
 
-// Trust is offered on the newest row of each card in the whole log, so a filter can hide it
+// Trust はログ全体の各カードの最新行に提示されるため、フィルタで隠れることがある
 function renderLog() {
   $('#log-lead').textContent = t('logLead', AAM.LOG_LIMIT);
   document.querySelectorAll('#log-filter [data-filter]').forEach(a => a.classList.toggle('on', a.dataset.filter === logFilter));
@@ -479,8 +479,8 @@ function bind() {
 }
 
 (async () => {
-  // Subscribed before the first load: a change landing between its reads (a purchase type stored after the local
-  // snapshot, say) triggers one more load once the page is drawn
+  // 最初の読み込み前に購読する：その読み取りの間に着地する変更（ローカル
+  // スナップショットの後に保存された購入種別など）があると、ページが描画された時点で再読み込みが一度走る
   let ready = false;
   let missed = false;
   chrome.storage.onChanged.addListener(async () => {
