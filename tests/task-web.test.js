@@ -419,7 +419,9 @@ test('chat cards outside the condition stay on main data path', mainOpts, async 
         const main = await run(build, { ...setup, preferAlways }, MAIN);
         assert.ok(head.fixture.card.hasAttribute('data-maa-approval-id') || name.includes('combined'), label);
         assert.deepEqual(head.clicks, main.clicks, label);
-        assert.deepEqual(head.pending, main.pending, `pending: ${label}`);
+        // The combined card's rows have no sentence of their own, so they no longer take the one main finds beside them
+        const pending = name.includes('combined') ? ['tool.web_fetch|'] : main.pending;
+        assert.deepEqual(head.pending, pending, `pending: ${label}`);
       }
     }
   }
@@ -474,11 +476,18 @@ test('the pre-click re-check needs a fresh mark that still sends the same approv
         approval = grantApproval();
         fixture = grantCard({ approval });
         return fixture;
-      }, onceOnly ? {} : ALL_ACTIONS, HEAD_SOURCES, { onMark: () => onMark(++n, approval, fixture), local: onceOnly ? { allowOnce: [KEY] } : {} });
+      }, onceOnly ? {} : ALL_ACTIONS, HEAD_SOURCES, { onMark: () => onMark(++n, approval, fixture), local: onceOnly ? { allowOnce: [`id:${ID}`] } : {} });
       assert.deepEqual(result.clicks.slice(0, 2), [0, 0], `${name}, onceOnly ${onceOnly}`);
     }
   }
-  const once = await run(() => grantCard(), {}, HEAD_SOURCES, { local: { allowOnce: [KEY] } });
+  // The title names a site, so a trusted card is still allowed without an answer: only the fresh-mark check refuses it
+  const text = '是否允許example.org存取網路以執行此任務？';
+  for (const [silent, clicks] of [[false, [1, 0]], [true, [0, 0]]]) {
+    let n = 0;
+    const site = await run(() => grantCard({ approval: grantApproval({ text }), question: text }), SETUPS['trusted + site rule for the grant host'], HEAD_SOURCES, { onMark: () => !silent || ++n <= 1 });
+    assert.deepEqual(site.clicks, clicks, `site in the title, silent ${silent}`);
+  }
+  const once = await run(() => grantCard(), {}, HEAD_SOURCES, { local: { allowOnce: [`id:${ID}`] } });
   assert.deepEqual(once.clicks, [1, 0], 'just this once from the popup');
 });
 

@@ -427,12 +427,14 @@ test('missing IDs can use visible text without guessing a main chat or a generic
 });
 
 test('a successful extension click is distinct from a popup request and a refused attempt', async () => {
-  for (const [expected, allowOnce] of [['auto once', []], ['auto always', []], ['popup request', ['secret-bank.example.com|Private Chat']], ['none observed', []]]) {
+  for (const [expected, allowOnce] of [['auto once', []], ['auto always', []], ['popup request', ['id:appr-1']], ['none observed', []]]) {
     const env = makeContentEnv({ sync: { mode: 'all' }, allowOnce });
     const card = makeCard(env.body, { dataPath: 'missing' });
     const button = card.querySelector('button');
     if (expected === 'auto always') button.text = 'Always allow';
     if (expected === 'none observed') card.contains = () => false;
+    // bridge.js confirms the approval id
+    if (allowOnce.length) card.dispatchEvent = () => card.setAttribute('data-maa-marked', card.getAttribute('data-maa-mark-request'));
     let clicks = 0;
     button.click = () => { clicks++; };
     env.scanAt(10000);

@@ -110,7 +110,7 @@ function makeDocument() {
 // Loads content.js with the given stored settings; returns the context and what it reported to the background.
 // sources replaces shared.js, guard.js and content.js with other versions of them
 function loadContent(sync = {}, sources = null) {
-  const reports = [];
+  const reports = [], changed = [];
   const store = { sync: { ...AAM.SETTINGS_DEFAULTS, ...sync }, local: { allowOnce: [] } };
   const area = name => ({
     get(defaults, cb) {
@@ -122,7 +122,7 @@ function loadContent(sync = {}, sources = null) {
   });
   const chrome = {
     runtime: { id: 'test', sendMessage(msg) { reports.push(msg); return Promise.resolve(); } },
-    storage: { sync: area('sync'), local: area('local'), onChanged: { addListener() {} } },
+    storage: { sync: area('sync'), local: area('local'), onChanged: { addListener(fn) { changed.push(fn); } } },
   };
   class Ev { constructor(type, init = {}) { Object.assign(this, init); this.type = type; } }
   const ctx = {
@@ -133,7 +133,14 @@ function loadContent(sync = {}, sources = null) {
   };
   vm.createContext(ctx);
   for (const source of sources || [CONTENT]) vm.runInContext(source, ctx);
-  return { ctx, reports, store, pending: () => Array.from(reports.filter(r => r.type === 'pending').at(-1)?.items || [], i => i.key) };
+  // Tells content.js what local storage holds as allowOnce, as Chrome does after a write; press saves "Just this once" for a
+  // waiting item as the popup does
+  const deliver = () => changed.forEach(fn => fn({ allowOnce: { newValue: [...store.local.allowOnce] } }, 'local'));
+  const press = item => {
+    store.local.allowOnce = [...new Set([...store.local.allowOnce, AAM.onceEntry(item.onceId, item.key)])];
+    deliver();
+  };
+  return { ctx, reports, store, deliver, press, pending: () => Array.from(reports.filter(r => r.type === 'pending').at(-1)?.items || [], i => i.key) };
 }
 
 // Stand-in for bridge.js: answers maa-mark for cards holding an approval id. onMark may change attributes first, or return
@@ -744,8 +751,7 @@ test('"Just this once" from the Waiting list also logs one allowed row', async (
   const loaded = loadContent();
   loaded.ctx.scan();
   await settle();
-  loaded.store.local.allowOnce = [key];
-  vm.runInContext(`allowOnce = ${JSON.stringify([key])}`, loaded.ctx);
+  loaded.press(lastPending(loaded));
   loaded.ctx.scan();
   await settle();
   assert.equal(again[0].clicks, 1);
@@ -822,7 +828,7 @@ test('a waiting row freezes the Waiting-list input, the allowed row carries it, 
   const item = lastPending(loaded);
   const [pending] = loaded.store.local.log;
   assert.deepEqual(plain(pending.waitingInput), { key: item.key, host: '', chat: 'Chat A', action: 'Publish draft', policy: PUBLISH, site: '' });
-  vm.runInContext(`allowOnce = ${JSON.stringify([item.key])}`, loaded.ctx);
+  loaded.press(item);
   loaded.ctx.scan();
   await settle();
   assert.equal(buttons[0].clicks, 1);
@@ -877,7 +883,7 @@ test('a card redrawn with another title under the same key offers nothing, while
       let marks = 0;
       hooks.onMark = () => { if (++marks >= 2) p.text = 'Share document? This task is from Chat A.'; };
     }
-    vm.runInContext(`allowOnce = ${JSON.stringify([item.key])}`, loaded.ctx);
+    loaded.press(item);
     loaded.ctx.scan();
     await settle();
     assert.equal(buttons[0].clicks, 1, when);
@@ -1148,7 +1154,7 @@ test('a card whose policy changes while it waits: both rows of its approval id a
   assert.deepEqual(Array.from(log, e => [e.key, e.result, e.waitingInput.policy]), [[`${SHARE}|Chat A`, 'pending', SHARE], [`${PUBLISH}|Chat A`, 'handled', PUBLISH]]);
   assert.deepEqual(Array.from(log, e => [e.approvalId, e.inputChanged]), [['appr-test-95', true], ['appr-test-95', true]]);
   assert.deepEqual(offeredIn(log), []);
-  vm.runInContext(`allowOnce = ${JSON.stringify([`${SHARE}|Chat A`])}`, loaded.ctx);
+  loaded.press(lastPending(loaded));
   loaded.ctx.scan();
   await settle();
   assert.equal(buttons[0].clicks, 1);
@@ -1330,7 +1336,7 @@ test('round 2 #2: a purchase row reused by another approval\'s allowed row offer
   const b = loadContent();
   b.store.local = a.store.local;
   await scanned(b);
-  vm.runInContext(`allowOnce = ${JSON.stringify([`${PUBLISH}|Chat A`])}`, b.ctx);
+  b.press(lastPending(b));
   await scanned(b);
   withHooks();
   actionCardEl('Publish draft? This task is from Chat A.', { policy: PUBLISH });
@@ -1612,4 +1618,489 @@ test('click decisions never read the purchase types: a trusted card of a listed 
   assert.notEqual(outside, CONTENT);
   assert.match(CONTENT, /purchaseKey/);
   assert.doesNotMatch(outside, /purchaseKey|purchasePoliciesIn|purchasePolicy/);
+});
+
+// The chat remembered by approval id
+
+const ONLY_A = { sites: [{ id: 's1', host: 'a.example', sub: false, chats: ['Chat A'], on: true }] };
+const BARE = 'Access a.example?';
+const setText = (card, text) => { card.querySelector('p').text = text; };
+const setId = (card, id) => card.setAttribute('data-maa-approval-id', id);
+
+// How a card is picked: from data, by main's text rules without data, or by the text rules a task-wide web card is sent to
+const KINDS = {
+  data: () => {},
+  'no data': card => {
+    card.removeAttribute('data-maa-state');
+    card.setAttribute('data-hatch-single-approval', 'true');
+    for (const b of card.querySelectorAll('button')) b.removeAttribute('data-maa-option-kind');
+  },
+  'text rules': card => {
+    card.setAttribute('data-maa-policy', 'tool.web_fetch');
+    card.querySelector('button').setAttribute('data-maa-label-kind', 'allow_all_web_access_for_this_task');
+  },
+};
+
+// A website card for approval appr-a, shown once with its sentence while nothing is trusted, then with ONLY_A
+async function namedCard(prepare = () => {}, text = ACCESS) {
+  const hooks = withHooks();
+  const { card, buttons } = actionCardEl(text, { id: 'appr-a' });
+  prepare(card);
+  const loaded = loadContent();
+  await scanned(loaded);
+  Object.assign(vm.runInContext('settings', loaded.ctx), ONLY_A);
+  return { hooks, card, buttons, loaded };
+}
+
+test('the same approval shown again without its sentence keeps its chat, however the card is picked', async () => {
+  for (const [name, prepare] of Object.entries(KINDS)) {
+    const { card, buttons, loaded } = await namedCard(prepare);
+    setText(card, BARE);
+    await scanned(loaded);
+    assert.deepEqual(buttons.map(b => b.clicks), [1, 0], name);
+  }
+});
+
+test('a node reused for another approval never gets the chat of the old one', async () => {
+  const reuse = {
+    'stale id, bridge.js silent': ({ hooks }) => { hooks.onMark = () => false; },
+    'stale id until the mark': ({ hooks }) => { hooks.onMark = el => setId(el, 'appr-b'); },
+    'reused right before the click': ({ hooks }) => { let n = 0; hooks.onMark = el => { if (++n > 1) setId(el, 'appr-b'); }; },
+    'reused right before the click, bridge.js silent': ({ hooks }) => { let n = 0; hooks.onMark = () => ++n <= 1; },
+  };
+  for (const [kind, prepare] of Object.entries(KINDS)) {
+    for (const [name, change] of Object.entries(reuse)) {
+      const env = await namedCard(prepare);
+      setText(env.card, BARE);
+      change(env);
+      await scanned(env.loaded);
+      if (name.startsWith('stale id')) assert.deepEqual(env.loaded.pending(), ['a.example|'], `${kind}, ${name}`);
+      await scanned(env.loaded);
+      assert.deepEqual(env.buttons.map(b => b.clicks), [0, 0], `${kind}, ${name}`);
+      assert.deepEqual(env.loaded.pending(), ['a.example|'], `${kind}, ${name}`);
+    }
+  }
+});
+
+test('a node reused while its menu opens is not clicked, with a silent bridge.js or a fresh id', async () => {
+  for (const answer of [() => false, el => setId(el, 'appr-b')]) {
+    const hooks = withHooks();
+    const { card, primary, item } = panelCard();
+    setText(card, 'Access example.com? This task is from Chat A.');
+    const loaded = loadContent();
+    await scanned(loaded);
+    vm.runInContext("settings.sites = [{ id: 's1', host: 'example.com', sub: false, chats: ['Chat A'], on: true }]", loaded.ctx);
+    setText(card, 'Access example.com?');
+    loaded.ctx.scan();
+    hooks.onMark = answer;
+    await menuWait();
+    assert.deepEqual([primary.clicks, item.clicks], [0, 0]);
+  }
+});
+
+test('a name read while the id is not confirmed is not remembered for that id', async () => {
+  const { hooks, card, buttons, loaded } = await namedCard(() => {}, BARE);
+  hooks.onMark = () => false;
+  setText(card, ACCESS);
+  vm.runInContext('settings.sites = []', loaded.ctx);
+  await scanned(loaded);
+  hooks.onMark = () => {};
+  setText(card, BARE);
+  Object.assign(vm.runInContext('settings', loaded.ctx), ONLY_A);
+  await scanned(loaded);
+  assert.deepEqual(buttons.map(b => b.clicks), [0, 0]);
+});
+
+test('a sentence naming another chat replaces the remembered one', async () => {
+  const { card, buttons, loaded } = await namedCard();
+  setText(card, 'Access a.example? This task is from Chat B.');
+  await scanned(loaded);
+  assert.deepEqual(loaded.pending(), ['a.example|Chat B']);
+  setText(card, BARE);
+  await scanned(loaded);
+  assert.deepEqual(loaded.pending(), ['a.example|Chat B']);
+  assert.deepEqual(buttons.map(b => b.clicks), [0, 0]);
+});
+
+test('every copy of an approval has one key, whichever copy names the chat', async () => {
+  const POST = 'connector.example.post.create';
+  const text = 'Post to Example?', named = `${text} This task is from Chat A.`;
+  for (const [cardText, previewText] of [[named, text], [text, named]]) {
+    withHooks();
+    const { preview } = panelWithPreview();
+    preview.text = previewText;
+    actionCardEl(cardText, { id: 'appr-test-97', policy: POST });
+    const loaded = loadContent();
+    await scanned(loaded);
+    assert.deepEqual(loaded.pending().sort(), ['connector.example.other|Chat A', `${POST}|Chat A`]);
+    assert.deepEqual(rowsOf(loaded.store.local.log, `${POST}|`), []);
+  }
+});
+
+test('a preview gets no chat from a stale id', async () => {
+  const hooks = withHooks();
+  const { preview } = panelWithPreview();
+  const loaded = loadContent();
+  await scanned(loaded);
+  Object.assign(vm.runInContext('settings', loaded.ctx), ONLY_A);
+  preview.text = BARE;
+  hooks.onMark = el => (el === preview ? false : undefined);
+  await scanned(loaded);
+  assert.equal(preview.clicks, 0);
+  assert.ok(loaded.pending().includes('a.example|'));
+});
+
+test('copies of one approval that name different chats each keep their own', async () => {
+  withHooks();
+  panelWithPreview();
+  actionCardEl('Post to Example? This task is from Chat B.', { id: 'appr-test-97', policy: 'connector.example.post.create' });
+  const loaded = loadContent();
+  await scanned(loaded);
+  assert.deepEqual(loaded.pending().filter(k => k.includes('post')).sort(), ['connector.example.post.create|Chat A', 'connector.example.post.create|Chat B']);
+});
+
+test('the remembered chats stay bounded, and the ones still in use are kept', async () => {
+  const { card, loaded } = await namedCard();
+  vm.runInContext('settings.sites = []', loaded.ctx);
+  setText(card, BARE);
+  const size = () => vm.runInContext('chatById.size', loaded.ctx);
+  const fill = (name, n) => vm.runInContext(`for (let i = 0; i < ${n}; i++) rememberChat('${name}' + i, 'Chat B')`, loaded.ctx);
+  fill('x', 1500);
+  await scanned(loaded);
+  fill('y', 600);
+  assert.ok(size() <= 2000 && size() >= 1000, String(size()));
+  await scanned(loaded);
+  assert.deepEqual(loaded.pending(), ['a.example|Chat A']);
+  fill('z', 5000);
+  assert.ok(size() <= 2000, String(size()));
+});
+
+// "Just this once" on an approval whose chat becomes known
+
+const NAMELESS = 'a.example|';
+const clicksOf = (...cards) => cards.map(c => c.buttons[0].clicks);
+const onceScan = async loaded => {
+  await scanned(loaded);
+  loaded.deliver();
+};
+const purchase = card => card.setAttribute('data-maa-purchase', '1');
+
+// A website card for appr-a listed without a chat
+async function listedCard(prepare = () => {}) {
+  const hooks = withHooks();
+  const a = actionCardEl(BARE, { id: 'appr-a' });
+  prepare(a.card);
+  const loaded = loadContent();
+  await scanned(loaded);
+  assert.deepEqual(loaded.pending(), [NAMELESS]);
+  return { hooks, a, loaded };
+}
+
+test('a once pressed before or after the name is read clicks that approval once, is used up and reaches no later card', async () => {
+  for (const [kind, prepare] of Object.entries(KINDS)) {
+    for (const early of [true, false]) {
+      for (const asPurchase of [false, true]) {
+        const { a, loaded } = await listedCard(prepare);
+        // The panel shows a copy that names the chat
+        const copy = actionCardEl(ACCESS, { id: 'appr-a' });
+        prepare(copy.card);
+        const item = lastPending(loaded);
+        if (!early) await scanned(loaded);
+        loaded.press(item);
+        await onceScan(loaded);
+        const what = `${kind}, early ${early}, purchase ${asPurchase}`;
+        assert.deepEqual(clicksOf(a, copy), [1, 0], what);
+        assert.deepEqual(plain(loaded.store.local.allowOnce), [], what);
+        removeCard(a.card);
+        removeCard(copy.card);
+        const later = actionCardEl(BARE, { id: 'appr-b' });
+        if (asPurchase) purchase(later.card);
+        await onceScan(loaded);
+        await onceScan(loaded);
+        assert.deepEqual(clicksOf(later), [0], what);
+      }
+    }
+  }
+});
+
+test('a once reaches no other card of that site waiting beside its approval', async () => {
+  for (const early of [true, false]) {
+    withHooks();
+    const known = actionCardEl('Access a.example? This task is from Chat B.', { id: 'appr-b' });
+    const a = actionCardEl(BARE, { id: 'appr-a' });
+    const loaded = loadContent();
+    await scanned(loaded);
+    const item = Array.from(loaded.reports.at(-1).items).find(i => i.key === NAMELESS);
+    setText(a.card, ACCESS);
+    // Another approval without a chat turns up first in the page, in the scan that reads the name
+    const bare = actionCardEl(BARE, { id: 'appr-c' });
+    doc.body.children.unshift(doc.body.children.pop());
+    if (!early) await scanned(loaded);
+    loaded.press(item);
+    await onceScan(loaded);
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(a, known, bare), [1, 0, 0], `early ${early}`);
+    assert.deepEqual(plain(loaded.store.local.allowOnce), []);
+  }
+});
+
+test('a once whose card disappears before the scan reaches no later card with its key', async () => {
+  for (const asPurchase of [false, true]) {
+    const { a, loaded } = await listedCard();
+    loaded.press(lastPending(loaded));
+    removeCard(a.card);
+    const later = actionCardEl(BARE, { id: 'appr-b' });
+    if (asPurchase) purchase(later.card);
+    await onceScan(loaded);
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(later), [0]);
+    // The approval comes back: the press was for it
+    doc.body.append(a.card);
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(a, later), [1, 0]);
+  }
+});
+
+test('a once for a card in one tab does not click another approval with the same key in a second tab', async () => {
+  const tabs = [];
+  for (const id of ['appr-a', 'appr-b']) {
+    withHooks();
+    const card = actionCardEl(BARE, { id });
+    const loaded = loadContent();
+    if (tabs.length) loaded.store.local = tabs[0].loaded.store.local;
+    await scanned(loaded);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    tabs.push({ card, loaded });
+  }
+  const [item, ...rest] = AAM.mergePending(Object.fromEntries(tabs.map(({ loaded }, i) => [i, Array.from(loaded.reports.at(-1).items)])));
+  assert.deepEqual([item.onceId, rest.length], ['appr-a', 0]);
+  tabs[1].loaded.press(item);
+  tabs[0].loaded.deliver();
+  // The other tab scans first
+  for (const { loaded } of [tabs[1], tabs[0]]) await scanned(loaded);
+  assert.deepEqual(clicksOf(...tabs.map(t => t.card)), [1, 0]);
+  assert.deepEqual(plain(tabs[0].loaded.store.local.allowOnce), []);
+});
+
+// Two approvals of one site without a chat share one waiting item
+test('one press on an item two approvals share approves exactly one that still waits and can be clicked', async () => {
+  const cases = {
+    'both wait': [() => {}, [1, 0]],
+    'the first has left': [(a, b) => removeCard(a.card), [0, 1]],
+    'the first has no button to click': [a => a.buttons[0].setAttribute('disabled', ''), [0, 1]],
+    'the first only offers always': [a => { for (const [n, v] of Object.entries(optAttrs('allow_always', 'allow_always'))) a.buttons[0].setAttribute(n, v); }, [0, 1]],
+    'the first has no confirmed id': [(a, b, hooks) => { hooks.onMark = el => (el === a.card ? false : undefined); }, [0, 1]],
+  };
+  for (const [name, [change, clicks]] of Object.entries(cases)) {
+    const { hooks, a, loaded } = await listedCard();
+    const b = actionCardEl(BARE, { id: 'appr-b' });
+    await scanned(loaded);
+    change(a, b, hooks);
+    await scanned(loaded);
+    assert.deepEqual(loaded.pending(), [NAMELESS], name);
+    loaded.press(lastPending(loaded));
+    await onceScan(loaded);
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(a, b), clicks, name);
+    assert.deepEqual(plain(loaded.store.local.allowOnce), [], name);
+  }
+});
+
+test('a card without an approval id is approved by its key, a card with one never is', async () => {
+  const { a, loaded } = await listedCard(noId);
+  const other = actionCardEl(BARE, { id: 'appr-b' });
+  doc.body.children.unshift(doc.body.children.pop());
+  const item = lastPending(loaded);
+  assert.equal(item.onceId, '');
+  loaded.press(item);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), [NAMELESS]);
+  await onceScan(loaded);
+  assert.deepEqual(clicksOf(other, a), [0, 1]);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), []);
+});
+
+test('a card whose id bridge.js does not confirm waits for a later scan, by id and by key', async () => {
+  for (const [kind, prepare] of Object.entries(KINDS)) {
+    const { hooks, a, loaded } = await listedCard(prepare);
+    loaded.press(lastPending(loaded));
+    loaded.press({ key: NAMELESS });
+    hooks.onMark = () => false;
+    await scanned(loaded);
+    assert.deepEqual(clicksOf(a), [0], kind);
+    // Answered in the scan, silent right before the click
+    let n = 0;
+    hooks.onMark = () => ++n <= 1;
+    await scanned(loaded);
+    assert.deepEqual(clicksOf(a), [0], kind);
+    hooks.onMark = () => {};
+    await scanned(loaded);
+    assert.deepEqual(clicksOf(a), [1], kind);
+  }
+});
+
+test('a name read between the scan and the click refuses it, and the next scan clicks with the same once', async () => {
+  for (const [kind, prepare] of Object.entries(KINDS)) {
+    const { hooks, a, loaded } = await listedCard(prepare);
+    loaded.press(lastPending(loaded));
+    let n = 0;
+    hooks.onMark = () => { if (++n > 1) setText(a.card, ACCESS); };
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(a), [0], kind);
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(a), [1], kind);
+    assert.deepEqual(plain(loaded.store.local.allowOnce), []);
+  }
+});
+
+test('a once does not click its node once that is reused for another approval, named or not', async () => {
+  for (const [kind, prepare] of Object.entries(KINDS)) {
+    for (const text of [BARE, ACCESS]) {
+      const { hooks, a, loaded } = await listedCard(prepare);
+      loaded.press(lastPending(loaded));
+      let n = 0;
+      hooks.onMark = el => { if (++n > 1) { setId(el, 'appr-b'); setText(el, text); } };
+      await scanned(loaded);
+      await scanned(loaded);
+      assert.deepEqual(clicksOf(a), [0], `${kind}, ${text}`);
+    }
+  }
+});
+
+test('a spent once is not used again before storage drops it', async () => {
+  const { a, loaded } = await listedCard();
+  loaded.press(lastPending(loaded));
+  await scanned(loaded);
+  assert.deepEqual([...vm.runInContext('usedOnce', loaded.ctx)], ['id:appr-a']);
+  vm.runInContext('handledIds.clear()', loaded.ctx);
+  const copy = actionCardEl(BARE, { id: 'appr-a' });
+  await scanned(loaded);
+  assert.deepEqual(clicksOf(a, copy), [1, 0]);
+});
+
+test('without option data, a node reused for an approval clicked elsewhere in the same scan is not clicked again', async () => {
+  const run = async (onSecond, kind = 'no data') => {
+    const hooks = withHooks();
+    const cards = ['appr-a', 'appr-b'].map(id => actionCardEl(ACCESS, { id }));
+    for (const { card } of cards) KINDS[kind](card);
+    const loaded = loadContent({ mode: 'all' });
+    hooks.onMark = el => (el === cards[1].card ? onSecond(el) : undefined);
+    loaded.ctx.scan();
+    await settle();
+    return clicksOf(...cards);
+  };
+  assert.deepEqual(await run(el => setId(el, 'appr-a')), [1, 0]);
+  assert.deepEqual(await run(el => setId(el, 'appr-a'), 'text rules'), [1, 0]);
+  assert.deepEqual(await run(() => {}), [1, 1]);
+  // As on main: bridge.js silent, or no approval id at all
+  assert.deepEqual(await run(() => false), [1, 1]);
+  assert.deepEqual(await run(el => el.removeAttribute('data-maa-approval-id')), [1, 1]);
+});
+
+// Action cards of one permission type and chat share a waiting item whatever their titles
+const mailCard = (name, id) => actionCardEl(`Send mail to ${name}? This task is from Chat A.`, { id, policy: PUBLISH });
+const namedIn = item => [item.title, item.action, item.onceId];
+const mail = (name, id) => [`Send mail to ${name}`, `Send mail to ${name}`, id];
+
+test('the popup names the approval a press on a shared item clicks', async () => {
+  const disable = card => card.buttons[0].setAttribute('disabled', '');
+  for (const [unclickable, shown, clicks] of [['none', mail('Bob', 'appr-b'), [1, 0]], ['first', mail('Carol', 'appr-c'), [0, 1]]]) {
+    withHooks();
+    const cards = [mailCard('Bob', 'appr-b'), mailCard('Carol', 'appr-c')];
+    if (unclickable === 'first') disable(cards[0]);
+    const loaded = loadContent();
+    await scanned(loaded);
+    assert.deepEqual(namedIn(lastPending(loaded)), shown);
+    const [row] = loaded.store.local.log;
+    assert.deepEqual([row.title, row.waitingInput.action, row.inputChanged, row.mixed], [shown[0], shown[1], true, true]);
+    loaded.press(lastPending(loaded));
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(...cards), clicks);
+    assert.equal(loaded.store.local.log[0].title, shown[0]);
+  }
+  // Neither can be clicked: the later card is shown, as before, with its own id
+  withHooks();
+  [mailCard('Bob', 'appr-b'), mailCard('Carol', 'appr-c')].forEach(disable);
+  const loaded = loadContent();
+  await scanned(loaded);
+  assert.deepEqual(namedIn(lastPending(loaded)), mail('Carol', 'appr-c'));
+});
+
+test('a listed item takes the name of the card that replaced it, or of its redrawn card, and the popup gets it again', async () => {
+  for (const redrawn of [false, true]) {
+    withHooks();
+    const bob = mailCard('Bob', 'appr-b');
+    const loaded = loadContent();
+    await scanned(loaded);
+    const key = lastPending(loaded).key;
+    assert.deepEqual(namedIn(lastPending(loaded)), mail('Bob', 'appr-b'));
+    let now = bob;
+    if (redrawn) setText(bob.card, 'Send mail to Carol? This task is from Chat A.');
+    else {
+      removeCard(bob.card);
+      now = mailCard('Carol', 'appr-c');
+    }
+    await scanned(loaded);
+    const item = lastPending(loaded);
+    assert.deepEqual(namedIn(item), mail('Carol', redrawn ? 'appr-b' : 'appr-c'));
+    assert.deepEqual([item.key, item.inputChanged], [key, true]);
+    // The row stays the one written for Bob, and offers no Trust
+    let log = loaded.store.local.log;
+    assert.deepEqual(Array.from(log, e => [e.title, e.result, e.waitingInput.action, e.inputChanged]), [['Send mail to Bob', 'pending', 'Send mail to Bob', true]]);
+    loaded.press(item);
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(now), [1]);
+    log = loaded.store.local.log;
+    assert.deepEqual(Array.from(log, e => [e.title, e.result, e.inputChanged]), [['Send mail to Carol', 'allowed', true]]);
+    assert.deepEqual(offeredIn(log), []);
+  }
+});
+
+const noId = card => {
+  KINDS['no data'](card);
+  card.removeAttribute('data-maa-approval-id');
+};
+
+test('a plain key saved before the id was readable is dropped and approves neither that card nor a later one', async () => {
+  const { a, loaded } = await listedCard(noId);
+  loaded.press(lastPending(loaded));
+  assert.deepEqual(plain(loaded.store.local.allowOnce), [NAMELESS]);
+  setId(a.card, 'appr-a');
+  await onceScan(loaded);
+  assert.deepEqual(clicksOf(a), [0]);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), []);
+  removeCard(a.card);
+  const later = actionCardEl(BARE, { id: 'appr-b' });
+  noId(later.card);
+  await onceScan(loaded);
+  await onceScan(loaded);
+  assert.deepEqual(clicksOf(later), [0]);
+});
+
+test('a plain key left from 1.6.0 is dropped by a card with an id, and no other entry is', async () => {
+  withHooks();
+  const a = actionCardEl(BARE, { id: 'appr-a' });
+  const loaded = loadContent();
+  loaded.store.local.allowOnce = [NAMELESS, 'b.example|', 'id:appr-x'];
+  loaded.deliver();
+  await scanned(loaded);
+  // Gone for this tab at once, before storage tells it
+  assert.deepEqual(plain(vm.runInContext('allowOnce', loaded.ctx)), ['b.example|', 'id:appr-x']);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), ['b.example|', 'id:appr-x']);
+  assert.deepEqual(clicksOf(a), [0]);
+});
+
+test('a plain key stays for a card without a readable id waiting beside one with an id', async () => {
+  const { hooks, a, loaded } = await listedCard();
+  const other = actionCardEl(BARE, { id: 'appr-b' });
+  KINDS['no data'](other.card);
+  // Its id is there, but bridge.js does not confirm it
+  hooks.onMark = el => (el === other.card ? false : undefined);
+  loaded.press({ key: NAMELESS });
+  await onceScan(loaded);
+  assert.deepEqual(clicksOf(a, other), [0, 0]);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), [NAMELESS]);
+  other.card.removeAttribute('data-maa-approval-id');
+  await onceScan(loaded);
+  assert.deepEqual(clicksOf(a, other), [0, 1]);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), []);
 });
