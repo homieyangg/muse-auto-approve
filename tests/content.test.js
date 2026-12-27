@@ -1907,10 +1907,7 @@ test('one press on an item two approvals share approves exactly one that still w
 });
 
 test('a card without an approval id is approved by its key, a card with one never is', async () => {
-  const { a, loaded } = await listedCard(card => {
-    KINDS['no data'](card);
-    card.removeAttribute('data-maa-approval-id');
-  });
+  const { a, loaded } = await listedCard(noId);
   const other = actionCardEl(BARE, { id: 'appr-b' });
   doc.body.children.unshift(doc.body.children.pop());
   const item = lastPending(loaded);
@@ -1981,10 +1978,10 @@ test('a spent once is not used again before storage drops it', async () => {
 });
 
 test('without option data, a node reused for an approval clicked elsewhere in the same scan is not clicked again', async () => {
-  const run = async onSecond => {
+  const run = async (onSecond, kind = 'no data') => {
     const hooks = withHooks();
     const cards = ['appr-a', 'appr-b'].map(id => actionCardEl(ACCESS, { id }));
-    for (const { card } of cards) KINDS['no data'](card);
+    for (const { card } of cards) KINDS[kind](card);
     const loaded = loadContent({ mode: 'all' });
     hooks.onMark = el => (el === cards[1].card ? onSecond(el) : undefined);
     loaded.ctx.scan();
@@ -1992,8 +1989,118 @@ test('without option data, a node reused for an approval clicked elsewhere in th
     return clicksOf(...cards);
   };
   assert.deepEqual(await run(el => setId(el, 'appr-a')), [1, 0]);
+  assert.deepEqual(await run(el => setId(el, 'appr-a'), 'text rules'), [1, 0]);
   assert.deepEqual(await run(() => {}), [1, 1]);
   // As on main: bridge.js silent, or no approval id at all
   assert.deepEqual(await run(() => false), [1, 1]);
   assert.deepEqual(await run(el => el.removeAttribute('data-maa-approval-id')), [1, 1]);
+});
+
+// Action cards of one permission type and chat share a waiting item whatever their titles
+const mailCard = (name, id) => actionCardEl(`Send mail to ${name}? This task is from Chat A.`, { id, policy: PUBLISH });
+const namedIn = item => [item.title, item.action, item.onceId];
+const mail = (name, id) => [`Send mail to ${name}`, `Send mail to ${name}`, id];
+
+test('the popup names the approval a press on a shared item clicks', async () => {
+  const disable = card => card.buttons[0].setAttribute('disabled', '');
+  for (const [unclickable, shown, clicks] of [['none', mail('Bob', 'appr-b'), [1, 0]], ['first', mail('Carol', 'appr-c'), [0, 1]]]) {
+    withHooks();
+    const cards = [mailCard('Bob', 'appr-b'), mailCard('Carol', 'appr-c')];
+    if (unclickable === 'first') disable(cards[0]);
+    const loaded = loadContent();
+    await scanned(loaded);
+    assert.deepEqual(namedIn(lastPending(loaded)), shown);
+    const [row] = loaded.store.local.log;
+    assert.deepEqual([row.title, row.waitingInput.action, row.inputChanged, row.mixed], [shown[0], shown[1], true, true]);
+    loaded.press(lastPending(loaded));
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(...cards), clicks);
+    assert.equal(loaded.store.local.log[0].title, shown[0]);
+  }
+  // Neither can be clicked: the later card is shown, as before, with its own id
+  withHooks();
+  [mailCard('Bob', 'appr-b'), mailCard('Carol', 'appr-c')].forEach(disable);
+  const loaded = loadContent();
+  await scanned(loaded);
+  assert.deepEqual(namedIn(lastPending(loaded)), mail('Carol', 'appr-c'));
+});
+
+test('a listed item takes the name of the card that replaced it, or of its redrawn card, and the popup gets it again', async () => {
+  for (const redrawn of [false, true]) {
+    withHooks();
+    const bob = mailCard('Bob', 'appr-b');
+    const loaded = loadContent();
+    await scanned(loaded);
+    const key = lastPending(loaded).key;
+    assert.deepEqual(namedIn(lastPending(loaded)), mail('Bob', 'appr-b'));
+    let now = bob;
+    if (redrawn) setText(bob.card, 'Send mail to Carol? This task is from Chat A.');
+    else {
+      removeCard(bob.card);
+      now = mailCard('Carol', 'appr-c');
+    }
+    await scanned(loaded);
+    const item = lastPending(loaded);
+    assert.deepEqual(namedIn(item), mail('Carol', redrawn ? 'appr-b' : 'appr-c'));
+    assert.deepEqual([item.key, item.inputChanged], [key, true]);
+    // The row stays the one written for Bob, and offers no Trust
+    let log = loaded.store.local.log;
+    assert.deepEqual(Array.from(log, e => [e.title, e.result, e.waitingInput.action, e.inputChanged]), [['Send mail to Bob', 'pending', 'Send mail to Bob', true]]);
+    loaded.press(item);
+    await onceScan(loaded);
+    assert.deepEqual(clicksOf(now), [1]);
+    log = loaded.store.local.log;
+    assert.deepEqual(Array.from(log, e => [e.title, e.result, e.inputChanged]), [['Send mail to Carol', 'allowed', true]]);
+    assert.deepEqual(offeredIn(log), []);
+  }
+});
+
+const noId = card => {
+  KINDS['no data'](card);
+  card.removeAttribute('data-maa-approval-id');
+};
+
+test('a plain key saved before the id was readable is dropped and approves neither that card nor a later one', async () => {
+  const { a, loaded } = await listedCard(noId);
+  loaded.press(lastPending(loaded));
+  assert.deepEqual(plain(loaded.store.local.allowOnce), [NAMELESS]);
+  setId(a.card, 'appr-a');
+  await onceScan(loaded);
+  assert.deepEqual(clicksOf(a), [0]);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), []);
+  removeCard(a.card);
+  const later = actionCardEl(BARE, { id: 'appr-b' });
+  noId(later.card);
+  await onceScan(loaded);
+  await onceScan(loaded);
+  assert.deepEqual(clicksOf(later), [0]);
+});
+
+test('a plain key left from 1.6.0 is dropped by a card with an id, and no other entry is', async () => {
+  withHooks();
+  const a = actionCardEl(BARE, { id: 'appr-a' });
+  const loaded = loadContent();
+  loaded.store.local.allowOnce = [NAMELESS, 'b.example|', 'id:appr-x'];
+  loaded.deliver();
+  await scanned(loaded);
+  // Gone for this tab at once, before storage tells it
+  assert.deepEqual(plain(vm.runInContext('allowOnce', loaded.ctx)), ['b.example|', 'id:appr-x']);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), ['b.example|', 'id:appr-x']);
+  assert.deepEqual(clicksOf(a), [0]);
+});
+
+test('a plain key stays for a card without a readable id waiting beside one with an id', async () => {
+  const { hooks, a, loaded } = await listedCard();
+  const other = actionCardEl(BARE, { id: 'appr-b' });
+  KINDS['no data'](other.card);
+  // Its id is there, but bridge.js does not confirm it
+  hooks.onMark = el => (el === other.card ? false : undefined);
+  loaded.press({ key: NAMELESS });
+  await onceScan(loaded);
+  assert.deepEqual(clicksOf(a, other), [0, 0]);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), [NAMELESS]);
+  other.card.removeAttribute('data-maa-approval-id');
+  await onceScan(loaded);
+  assert.deepEqual(clicksOf(a, other), [0, 1]);
+  assert.deepEqual(plain(loaded.store.local.allowOnce), []);
 });

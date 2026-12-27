@@ -480,6 +480,13 @@ test('the pre-click re-check needs a fresh mark that still sends the same approv
       assert.deepEqual(result.clicks.slice(0, 2), [0, 0], `${name}, onceOnly ${onceOnly}`);
     }
   }
+  // The title names a site, so a trusted card is still allowed without an answer: only the fresh-mark check refuses it
+  const text = '是否允許example.org存取網路以執行此任務？';
+  for (const [silent, clicks] of [[false, [1, 0]], [true, [0, 0]]]) {
+    let n = 0;
+    const site = await run(() => grantCard({ approval: grantApproval({ text }), question: text }), SETUPS['trusted + site rule for the grant host'], HEAD_SOURCES, { onMark: () => !silent || ++n <= 1 });
+    assert.deepEqual(site.clicks, clicks, `site in the title, silent ${silent}`);
+  }
   const once = await run(() => grantCard(), {}, HEAD_SOURCES, { local: { allowOnce: [`id:${ID}`] } });
   assert.deepEqual(once.clicks, [1, 0], 'just this once from the popup');
 });

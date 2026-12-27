@@ -272,10 +272,24 @@ function readPage() {
   rememberSeen([...cards.map(([, b]) => b.approvalId), ...previews.map(p => p.getAttribute(ID_ATTR))]);
   const cardReads = cards.map(([node, buttons]) => [node, buttons, cardOf(node, buttons)]);
   const previewReads = previews.map(preview => [preview, previewCard(preview)]);
-  return {
+  const page = {
     cards: cardReads.map(([node, buttons, card]) => [node, buttons, withKnownChat(card)]),
     previews: previewReads.map(([preview, card]) => [preview, withKnownChat(card)]),
   };
+  dropPlainKeys([...page.cards, ...page.previews].map(read => read.at(-1)));
+  return page;
+}
+
+// A "Just this once" saved by key no longer fits a card whose id is readable now, and would approve a later card with that
+// key and no id. Kept while the page has such a card: the press may have been for it
+function dropPlainKeys(cards) {
+  const keysOf = list => new Set(list.map(card => AAM.cardKey(card)));
+  const withId = keysOf(cards.filter(c => c.confirmedId)), withoutId = keysOf(cards.filter(c => !c.confirmedId));
+  const stale = allowOnce.filter(entry => withId.has(entry) && !withoutId.has(entry));
+  if (!stale.length) return;
+  const keep = entry => !stale.includes(entry);
+  allowOnce = allowOnce.filter(keep);
+  updateLocal({ allowOnce: [] }, data => ({ allowOnce: data.allowOnce.filter(keep) }));
 }
 
 // The "Just this once" entry for this card, '' while bridge.js has not confirmed the approval id on it
@@ -451,9 +465,9 @@ function addWaiting(waiting, item, keepEarlier = false) {
   const prev = waiting.get(item.key);
   if (!prev) return waiting.set(item.key, item);
   const inputChanged = !!prev.inputChanged || !!item.inputChanged || !sameInput(ruleInput(prev), ruleInput(item));
-  // One press approves one of the cards sharing the item: the first that can be clicked
-  const { onceId, onceReady } = prev.onceReady || !item.onceReady ? prev : item;
-  waiting.set(item.key, { ...(keepEarlier ? prev : item), ...mergeCards(prev, item), onceId, onceReady, ...(inputChanged && { inputChanged }) });
+  // One press approves one of the cards sharing the item, the first that can be clicked, and the popup names that one
+  const shown = [prev, item].find(i => i.onceReady) || (keepEarlier ? prev : item);
+  waiting.set(item.key, { ...shown, ...mergeCards(prev, item), ...(inputChanged && { inputChanged }) });
 }
 
 // 同一筆審批剛按過就先跳過等 muse 收掉：右側面板開著時聊天室和面板各一份，批次卡縮回單張卡時也會換新節點。
@@ -657,7 +671,7 @@ function syncWaiting(waiting, now, tracking, trustedKeys = new Set()) {
   for (const k of gone) waitingState.delete(k);
   const refreshed = refreshEvidence(waiting, added);
   // The card a press would approve may have left while another one with its key still waits
-  for (const { key, onceId, onceReady } of waiting) Object.assign(waitingState.get(key), { onceId, onceReady });
+  for (const { key, title, action, onceId, onceReady } of waiting) Object.assign(waitingState.get(key), { title, action, onceId, onceReady });
   if (!waitingState.size) blockedBanner = { text: '', at: 0 };
   // A card that left because the extension is clicking it, or will (trusted now, or a trusted preview it expands), keeps its
   // 'pending' row for the click to replace. Once nothing on the page is handling it, the row turns 'handled' as on main
@@ -673,7 +687,7 @@ function syncWaiting(waiting, now, tracking, trustedKeys = new Set()) {
   const handled = [...new Set([...gone.filter(k => !busy(k)), ...released, ...resumed.filter(k => !busy(k))])];
   if (added.length || handled.length || refreshed.length) recordWaitingChanges(added, handled, refreshed);
   const items = [...waitingState.values()];
-  const report = items.map(i => `${i.key} ${i.onceId}`).join('\n');
+  const report = JSON.stringify(items.map(i => [i.key, i.onceId, i.title, i.action]));
   if (report === lastReported) return;
   lastReported = report;
   chrome.runtime.sendMessage({ type: 'pending', items }).catch(() => {});
