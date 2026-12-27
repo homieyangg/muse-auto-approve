@@ -494,7 +494,7 @@
   "newsAll": {
     "message": "All notes"
   },
-  "newsItems_1_6": {
-    "message": "Trust cards right from Recent activity\nUndo right after trusting\nFixed extra \"Answered in muse\" log rows"
+  "newsItems_1_7": {
+    "message": "Handles cards that combine several requests\n\"Always allow\" works on them in any language\nReport fills in why a card can't be read"
   }
 }
