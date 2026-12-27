@@ -56,6 +56,9 @@ const handledAt = new WeakMap();
 const handledKeys = new Map();
 const handledIds = new Map();
 const seenIds = new Set();
+// Approval id -> the chat its card named. Once a sibling in a combined card is decided, muse draws the same approval
+// again without that sentence until the page reloads
+const chatById = new Map();
 const linkedTitles = new Set();
 const settleUntil = new WeakMap();
 const waitingState = new Map();
@@ -214,16 +217,13 @@ function scan() {
   if (!contextAlive()) return;
   storePurchase();
   recordChats();
-  const cards = settings.enabled ? [...approvalCards()] : [];
-  const previews = settings.enabled ? panelPreviews() : [];
-  rememberSeen([...cards.map(([, b]) => b.approvalId), ...previews.map(p => p.getAttribute(ID_ATTR))]);
+  const { cards, previews } = settings.enabled ? readPage() : { cards: [], previews: [] };
   const now = Date.now();
   const waiting = new Map();
   const busyCards = new Set();
   const trustedKeys = new Set();
   let trusted = 0;
-  for (const [node, buttons] of cards) {
-    const card = cardOf(node, buttons);
+  for (const [node, buttons, card] of cards) {
     const key = AAM.cardKey(card);
     linkActionPolicy(card);
     if (handledElsewhere(buttons, key, now)) {
@@ -266,6 +266,18 @@ function scan() {
   else blockedBanner = { text: lastClickedBanner || signature, at: now };
 }
 
+// Every copy is read before any key is made: the copy that names the chat may come after one that does not
+function readPage() {
+  const cards = [...approvalCards()], previews = panelPreviews();
+  rememberSeen([...cards.map(([, b]) => b.approvalId), ...previews.map(p => p.getAttribute(ID_ATTR))]);
+  const cardReads = cards.map(([node, buttons]) => [node, buttons, cardOf(node, buttons)]);
+  const previewReads = previews.map(preview => [preview, previewCard(preview)]);
+  return {
+    cards: cardReads.map(([node, buttons, card]) => [node, buttons, withKnownChat(card)]),
+    previews: previewReads.map(([preview, card]) => [preview, withKnownChat(card)]),
+  };
+}
+
 function onceAllowed(key) {
   return allowOnce.includes(key) && !usedOnce.has(key);
 }
@@ -289,7 +301,54 @@ function purchaseState(node, body) {
 function cardOf(node, buttons) {
   const purchase = buttons.muse ? purchaseState(node, buttons.body) : null;
   const attr = name => (buttons.muse && node.getAttribute(name)) || '';
-  return notePurchase({ ...AAM.parseCard(labelOf(buttons.body), buttons.heading, attr(POLICY_ATTR), attr(SITE_ATTR)), purchase, approvalId: attr(ID_ATTR), approvalPolicy: attr(POLICY_ATTR), approvalHost: attr(HOST_ATTR) });
+  const card = { ...AAM.parseCard(labelOf(buttons.body), buttons.heading, attr(POLICY_ATTR), attr(SITE_ATTR)), purchase, approvalId: attr(ID_ATTR), approvalPolicy: attr(POLICY_ATTR), approvalHost: attr(HOST_ATTR) };
+  if (buttons.muse && buttons.body !== node) card.chat = rowChat(node, buttons.body);
+  // The text of a combined card itself may name the chat of any of its rows
+  if (buttons.muse && !isBatch(node)) card.chatId = confirmedId(node);
+  rememberChat(card.chatId, card.chat);
+  return notePurchase(card);
+}
+
+function previewCard(preview) {
+  const purchase = purchaseState(preview, preview);
+  const attr = name => preview.getAttribute(name) || '';
+  const card = { ...AAM.parseCard(labelOf(preview), '', attr(POLICY_ATTR), attr(SITE_ATTR)), purchase, approvalId: attr(ID_ATTR), approvalPolicy: attr(POLICY_ATTR), approvalHost: attr(HOST_ATTR), chatId: confirmedId(preview) };
+  rememberChat(card.chatId, card.chat);
+  return notePurchase(card);
+}
+
+// The chat a combined card's row names, else the one named outside every row. Captions that name different chats leave
+// open which rows each is about, so they count as none
+function rowChat(row, card) {
+  const chatIn = el => AAM.parseCard(labelOf(el)).chat;
+  const shared = [...new Set(sharedCaptions(card).map(chatIn).filter(Boolean))];
+  return chatIn(row) || (shared.length === 1 ? shared[0] : '');
+}
+
+function sharedCaptions(card) {
+  return [...card.querySelectorAll('p')].filter(p => !p.closest(SUB_APPROVAL_SELECTOR));
+}
+
+// The approval id a node holds, only if bridge.js answered the mark requested for this read: muse reuses nodes, and an id
+// left from the previous approval would give the new one that approval's chat
+function confirmedId(node) {
+  return (freshlyMarked(node) && node.getAttribute(ID_ATTR)) || '';
+}
+
+function rememberChat(id, chat) {
+  if (!id || !chat) return;
+  // Set anew, so ids still on the page are the last to be dropped
+  chatById.delete(id);
+  chatById.set(id, chat);
+  dropOldest(chatById);
+}
+
+// The card with the chat read earlier for the same approval, when it names none itself
+function withKnownChat(card) {
+  const chat = !card.chat && chatById.get(card.chatId);
+  if (!chat) return card;
+  rememberChat(card.chatId, chat);
+  return { ...card, chat };
 }
 
 // Every read of a card passes here (cardOf and panel previews). A read that sees a purchase marks the card's permission
@@ -420,10 +479,14 @@ function linkActionPolicy(card) {
 
 function rememberSeen(ids) {
   for (const id of ids) if (id) seenIds.add(id);
-  if (seenIds.size <= SEEN_LIMIT) return;
-  for (const id of seenIds) {
-    seenIds.delete(id);
-    if (seenIds.size <= SEEN_LIMIT / 2) break;
+  dropOldest(seenIds);
+}
+
+function dropOldest(store) {
+  if (store.size <= SEEN_LIMIT) return;
+  for (const id of store.keys()) {
+    store.delete(id);
+    if (store.size <= SEEN_LIMIT / 2) break;
   }
 }
 
@@ -443,10 +506,7 @@ function panelPreviews() {
 // 信任的審批收在預覽列裡就展開它，下一輪再按。展開會把原本那張收起來，所以這輪有卡在按就不動，一輪也只展開一張
 function reviewPreviews(previews, now, waiting, canExpand, trustedKeys) {
   let trusted = 0;
-  for (const preview of previews) {
-    const purchase = purchaseState(preview, preview);
-    const policy = preview.getAttribute(POLICY_ATTR) || '';
-    const card = notePurchase({ ...AAM.parseCard(labelOf(preview), '', policy, preview.getAttribute(SITE_ATTR) || ''), purchase, approvalId: preview.getAttribute(ID_ATTR) || '', approvalPolicy: policy, approvalHost: preview.getAttribute(HOST_ATTR) || '' });
+  for (const [preview, card] of previews) {
     const key = AAM.cardKey(card);
     if (!AAG.canAutoApprove(settings, card, onceAllowed(key))) {
       addWaiting(waiting, pendingItem(card, key), true);
@@ -508,7 +568,7 @@ async function approve(node, buttons, card, key, onceOnly) {
 // option is set for a menu item picked by data: the item must still carry that same option
 function stillAllowed(node, buttons, key, onceOnly, target, reads, option) {
   if (!node.isConnected) return false;
-  const card = cardOf(node, buttons);
+  const card = withKnownChat(cardOf(node, buttons));
   reads.push(card);
   if (AAM.cardKey(card) !== key || !AAG.canAutoApprove(settings, card, onceOnly)) return false;
   if (!target) return true;
@@ -702,8 +762,7 @@ function reportTaskSource(node, text, batch) {
   if (source || !batch) return source;
   // A shared caption can describe the whole batch. Text inside a sibling item cannot.
   const card = node.closest(CHAT_CARD_SELECTOR);
-  const captions = [...card.querySelectorAll('p')].filter(p => !p.closest(SUB_APPROVAL_SELECTOR));
-  return AAM.reportSource(captions.map(labelOf).join(' '));
+  return AAM.reportSource(sharedCaptions(card).map(labelOf).join(' '));
 }
 
 function unreadableDetails(node, tracked) {

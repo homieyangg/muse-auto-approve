@@ -162,12 +162,12 @@ function compactRow(doc, approval, spec = {}) {
   const options = approval.serverPresentation.decisionOptions || [];
   const allow = options.filter(o => !o.kind.startsWith('deny'));
   const deny = options.find(o => o.kind.startsWith('deny')) || { kind: 'deny', labelText: '拒絕' };
-  const { primaryText = allow[0]?.labelText ?? '允許一次', denyKey = `${id}-compact-deny-0-${deny.kind}`, items = allow.slice(1), itemKey = (o, i) => `${id}-compact-allow-${i}-${o.kind}`, itemLabel = o => o.labelText, componentOptions = options, itemDisabled = false, itemUnder = null, missing = [], allowDepth = 3 } = spec;
+  const { primaryText = allow[0]?.labelText ?? '允許一次', denyKey = `${id}-compact-deny-0-${deny.kind}`, items = allow.slice(1), itemKey = (o, i) => `${id}-compact-allow-${i}-${o.kind}`, itemLabel = o => o.labelText, componentOptions = options, itemDisabled = false, itemUnder = null, missing = [], allowDepth = 3, sentence = '' } = spec;
   const primary = new El('button', { 'data-hatch-approval-primary-action': 'true' }, [], primaryText);
   const trigger = new El('button', { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, [], '');
   const denyButton = new El('button', {}, [], deny.labelText);
   const buttons = [primary, ...(items.length ? [trigger] : []), denyButton].filter(b => !missing.includes(b === primary ? 'allow' : b === denyButton ? 'deny' : ''));
-  const el = new El('div', { role: 'button', 'aria-expanded': 'true' }, [new El('span', { title: 'heading' }, [], `上傳 ${id}`), new El('div', {}, buttons)]);
+  const el = new El('div', { role: 'button', 'aria-expanded': 'true' }, [new El('span', { title: 'heading' }, [], `上傳 ${id}`), ...(sentence ? [new El('p', {}, [], sentence)] : []), new El('div', {}, buttons)]);
   const allowChain = chain(primary, allowDepth, { 2: { props: { label: primaryText, onClick() {} } } });
   const denyChain = chain(denyButton, 3, { 2: { key: denyKey, props: { label: deny.labelText } } });
   const menuChain = chain(trigger, 25);
@@ -705,4 +705,99 @@ test('the details toggle of a readable single card gets no state or layout, and 
     assert.deepEqual(result.clicks, { once: 1, items: [0], deny: 0 });
     assert.equal(unreadable(result.env).count, 0);
   }
+});
+
+const from = chat => `Nova 想上傳檔案。此任務來自副聊天室「\u2068${chat}\u2069」。`;
+const uploadsFrom = chat => ({ actions: [{ id: 'r1', title: '', policy: AAM.UPLOAD_POLICY, chats: [chat], on: true }] });
+const trustedChat = name => ({ chats: [{ id: 'c1', name, on: true }] });
+const allowed = row => [row.primary, ...row.items].some(b => b.clicks);
+const keyOf = (id, chat) => `${AAM.UPLOAD_POLICY}@${id}.example|${chat}`;
+
+// Scans until every row had its turn. The card is not redrawn after a click as on muse.ai, so a row may be clicked again
+async function scanAll(env, times = 3) {
+  for (let i = 0; i < times; i++) {
+    env.clock.now += 2000;
+    env.ctx.scan();
+    await menuWait();
+  }
+}
+
+test('each row of a combined card takes the chat of its own sentence, whatever its place', async () => {
+  for (const chats of [['AAA', 'BBB'], ['BBB', 'AAA']]) {
+    for (const sync of [uploadsFrom('AAA'), trustedChat('AAA')]) {
+      const { rows, env } = await run([upload('a'), upload('b')], { specs: chats.map(c => ({ sentence: from(c) })), sync });
+      await scanAll(env);
+      assert.deepEqual(rows.map(allowed), chats.map(c => c === 'AAA'), chats.join());
+      const other = chats.indexOf('BBB');
+      assert.deepEqual(env.pending(), [keyOf('ab'[other], 'BBB')]);
+    }
+  }
+});
+
+test('a row without a sentence never takes the one of another row', async () => {
+  for (const specs of [[{ sentence: from('AAA') }, {}], [{}, { sentence: from('AAA') }]]) {
+    const { rows, env } = await run([upload('a'), upload('b')], { specs, sync: uploadsFrom('AAA') });
+    await scanAll(env);
+    assert.deepEqual(rows.map(allowed), specs.map(s => !!s.sentence));
+    assert.deepEqual(env.pending(), [keyOf(specs[0].sentence ? 'b' : 'a', '')]);
+  }
+});
+
+test('a caption outside every row names the chat of rows without a sentence, unless captions disagree', async () => {
+  const card = { text: from('AAA') };
+  const { rows, env } = await run([upload('a'), upload('b')], { specs: [{}, { sentence: from('BBB') }], sync: uploadsFrom('AAA'), card });
+  await scanAll(env);
+  assert.deepEqual(rows.map(allowed), [true, false]);
+  assert.deepEqual(env.pending(), [keyOf('b', 'BBB')]);
+  const second = ({ card: el }) => el.append(new El('p', {}, [], from('BBB')));
+  const two = await run([upload('a'), upload('b')], { sync: uploadsFrom('AAA'), card, prepare: second });
+  await scanAll(two.env);
+  assert.deepEqual(two.rows.map(allowed), [false, false]);
+  assert.deepEqual(two.env.pending(), [keyOf('a', ''), keyOf('b', '')]);
+});
+
+// Two rows from the given chats; row a is decided and muse draws approval b again as a single card without the sentence
+async function leftover(chats, sync) {
+  const approvals = [upload('a'), upload('b')];
+  const result = await run(approvals, { specs: chats.map(c => (c ? { sentence: from(c) } : {})), sync });
+  result.card.remove();
+  approvals.shift();
+  const { rows: [row] } = combinedCard(result.env.ctx.document, approvals, [], { single: true, text: '要上傳檔案嗎？Nova 想上傳檔案。' });
+  await scanAll(result.env);
+  return { ...result, left: row };
+}
+
+test('the card left over from a combined one keeps the chat its row named', async () => {
+  for (const sync of [uploadsFrom('AAA'), trustedChat('AAA')]) {
+    const { rows, left, env } = await leftover(['AAA', 'AAA'], sync);
+    assert.deepEqual([...rows, left].map(allowed), [true, false, true]);
+    assert.equal(env.store.local.log[0].chat, 'AAA');
+    assert.deepEqual(env.pending(), []);
+  }
+});
+
+test('a leftover card waits when its row named another chat, or none', async () => {
+  for (const chat of ['BBB', '']) {
+    for (const sync of [uploadsFrom('AAA'), trustedChat('AAA')]) {
+      const { rows, left, env } = await leftover(['AAA', chat], sync);
+      assert.deepEqual([...rows, left].map(allowed), [true, false, false], chat);
+      assert.deepEqual(env.pending(), [keyOf('b', chat)]);
+    }
+  }
+});
+
+test('a combined card whose rows are not drawn gives its last approval no chat', async () => {
+  const approvals = [upload('b')];
+  const { card, env } = await run(approvals, { sync: uploadsFrom('AAA'), card: { rowsDrawn: false, text: from('AAA') } });
+  card.remove();
+  const { rows: [left] } = combinedCard(env.ctx.document, approvals, [], { single: true });
+  await scanAll(env);
+  assert.equal(allowed(left), false);
+  assert.deepEqual(env.pending(), [keyOf('b', '')]);
+});
+
+test('a row that loses its sentence while its menu opens is still clicked', async () => {
+  const onOpen = card => { card.rows[0].onOpen = row => { row.el.querySelector('p').text = ''; }; };
+  const { clicks } = await run([upload('a'), upload('b')], { specs: [{ sentence: from('AAA') }], sync: uploadsFrom('AAA'), prepare: onOpen });
+  assert.deepEqual(clicks, { once: 0, items: [1], deny: 0 });
 });

@@ -1613,3 +1613,156 @@ test('click decisions never read the purchase types: a trusted card of a listed 
   assert.match(CONTENT, /purchaseKey/);
   assert.doesNotMatch(outside, /purchaseKey|purchasePoliciesIn|purchasePolicy/);
 });
+
+// The chat remembered by approval id
+
+const ONLY_A = { sites: [{ id: 's1', host: 'a.example', sub: false, chats: ['Chat A'], on: true }] };
+const BARE = 'Access a.example?';
+const setText = (card, text) => { card.querySelector('p').text = text; };
+const setId = (card, id) => card.setAttribute('data-maa-approval-id', id);
+
+// How a card is picked: from data, by main's text rules without data, or by the text rules a task-wide web card is sent to
+const KINDS = {
+  data: () => {},
+  'no data': card => {
+    card.removeAttribute('data-maa-state');
+    card.setAttribute('data-hatch-single-approval', 'true');
+    for (const b of card.querySelectorAll('button')) b.removeAttribute('data-maa-option-kind');
+  },
+  'text rules': card => {
+    card.setAttribute('data-maa-policy', 'tool.web_fetch');
+    card.querySelector('button').setAttribute('data-maa-label-kind', 'allow_all_web_access_for_this_task');
+  },
+};
+
+// A website card for approval appr-a, shown once with its sentence while nothing is trusted, then with ONLY_A
+async function namedCard(prepare = () => {}, text = ACCESS) {
+  const hooks = withHooks();
+  const { card, buttons } = actionCardEl(text, { id: 'appr-a' });
+  prepare(card);
+  const loaded = loadContent();
+  await scanned(loaded);
+  Object.assign(vm.runInContext('settings', loaded.ctx), ONLY_A);
+  return { hooks, card, buttons, loaded };
+}
+
+test('the same approval shown again without its sentence keeps its chat, however the card is picked', async () => {
+  for (const [name, prepare] of Object.entries(KINDS)) {
+    const { card, buttons, loaded } = await namedCard(prepare);
+    setText(card, BARE);
+    await scanned(loaded);
+    assert.deepEqual(buttons.map(b => b.clicks), [1, 0], name);
+  }
+});
+
+test('a node reused for another approval never gets the chat of the old one', async () => {
+  const reuse = {
+    'stale id, bridge.js silent': ({ hooks }) => { hooks.onMark = () => false; },
+    'stale id until the mark': ({ hooks }) => { hooks.onMark = el => setId(el, 'appr-b'); },
+    'reused right before the click': ({ hooks }) => { let n = 0; hooks.onMark = el => { if (++n > 1) setId(el, 'appr-b'); }; },
+    'reused right before the click, bridge.js silent': ({ hooks }) => { let n = 0; hooks.onMark = () => ++n <= 1; },
+  };
+  for (const [kind, prepare] of Object.entries(KINDS)) {
+    for (const [name, change] of Object.entries(reuse)) {
+      const env = await namedCard(prepare);
+      setText(env.card, BARE);
+      change(env);
+      await scanned(env.loaded);
+      await scanned(env.loaded);
+      assert.deepEqual(env.buttons.map(b => b.clicks), [0, 0], `${kind}, ${name}`);
+    }
+  }
+});
+
+test('a node reused while its menu opens is not clicked, with a silent bridge.js or a fresh id', async () => {
+  for (const answer of [() => false, el => setId(el, 'appr-b')]) {
+    const hooks = withHooks();
+    const { card, primary, item } = panelCard();
+    setText(card, 'Access example.com? This task is from Chat A.');
+    const loaded = loadContent();
+    await scanned(loaded);
+    vm.runInContext("settings.sites = [{ id: 's1', host: 'example.com', sub: false, chats: ['Chat A'], on: true }]", loaded.ctx);
+    setText(card, 'Access example.com?');
+    loaded.ctx.scan();
+    hooks.onMark = answer;
+    await menuWait();
+    assert.deepEqual([primary.clicks, item.clicks], [0, 0]);
+  }
+});
+
+test('a name read while the id is not confirmed is not remembered for that id', async () => {
+  const { hooks, card, buttons, loaded } = await namedCard(() => {}, BARE);
+  hooks.onMark = () => false;
+  setText(card, ACCESS);
+  vm.runInContext('settings.sites = []', loaded.ctx);
+  await scanned(loaded);
+  hooks.onMark = () => {};
+  setText(card, BARE);
+  Object.assign(vm.runInContext('settings', loaded.ctx), ONLY_A);
+  await scanned(loaded);
+  assert.deepEqual(buttons.map(b => b.clicks), [0, 0]);
+});
+
+test('a sentence naming another chat replaces the remembered one', async () => {
+  const { card, buttons, loaded } = await namedCard();
+  setText(card, 'Access a.example? This task is from Chat B.');
+  await scanned(loaded);
+  assert.deepEqual(loaded.pending(), ['a.example|Chat B']);
+  setText(card, BARE);
+  await scanned(loaded);
+  assert.deepEqual(loaded.pending(), ['a.example|Chat B']);
+  assert.deepEqual(buttons.map(b => b.clicks), [0, 0]);
+});
+
+test('every copy of an approval has one key, whichever copy names the chat', async () => {
+  const POST = 'connector.example.post.create';
+  const text = 'Post to Example?', named = `${text} This task is from Chat A.`;
+  for (const [cardText, previewText] of [[named, text], [text, named]]) {
+    withHooks();
+    const { preview } = panelWithPreview();
+    preview.text = previewText;
+    actionCardEl(cardText, { id: 'appr-test-97', policy: POST });
+    const loaded = loadContent();
+    await scanned(loaded);
+    assert.deepEqual(loaded.pending().sort(), ['connector.example.other|Chat A', `${POST}|Chat A`]);
+    assert.deepEqual(rowsOf(loaded.store.local.log, `${POST}|`), []);
+  }
+});
+
+test('a preview gets no chat from a stale id', async () => {
+  const hooks = withHooks();
+  const { preview } = panelWithPreview();
+  const loaded = loadContent();
+  await scanned(loaded);
+  Object.assign(vm.runInContext('settings', loaded.ctx), ONLY_A);
+  preview.text = BARE;
+  hooks.onMark = el => (el === preview ? false : undefined);
+  await scanned(loaded);
+  assert.equal(preview.clicks, 0);
+  assert.ok(loaded.pending().includes('a.example|'));
+});
+
+test('copies of one approval that name different chats each keep their own', async () => {
+  withHooks();
+  panelWithPreview();
+  actionCardEl('Post to Example? This task is from Chat B.', { id: 'appr-test-97', policy: 'connector.example.post.create' });
+  const loaded = loadContent();
+  await scanned(loaded);
+  assert.deepEqual(loaded.pending().filter(k => k.includes('post')).sort(), ['connector.example.post.create|Chat A', 'connector.example.post.create|Chat B']);
+});
+
+test('the remembered chats stay bounded, and the ones still in use are kept', async () => {
+  const { card, loaded } = await namedCard();
+  vm.runInContext('settings.sites = []', loaded.ctx);
+  setText(card, BARE);
+  const size = () => vm.runInContext('chatById.size', loaded.ctx);
+  const fill = (name, n) => vm.runInContext(`for (let i = 0; i < ${n}; i++) rememberChat('${name}' + i, 'Chat B')`, loaded.ctx);
+  fill('x', 1500);
+  await scanned(loaded);
+  fill('y', 600);
+  assert.ok(size() <= 2000 && size() >= 1000, String(size()));
+  await scanned(loaded);
+  assert.deepEqual(loaded.pending(), ['a.example|Chat A']);
+  fill('z', 5000);
+  assert.ok(size() <= 2000, String(size()));
+});
