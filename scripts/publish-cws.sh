@@ -45,6 +45,13 @@ access_token() {
 token=$(access_token)
 auth="Authorization: Bearer $token"
 
+# A version still in review is replaced by this one: withdraw it first, since a draft can't be changed while it is in review
+submitted=$(api -H "$auth" "$base/v2/$item:fetchStatus" | jq -c '.submittedItemRevisionStatus // {} | {state, version: .distributionChannels[0].crxVersion}')
+if [ "$(jq -r .state <<<"$submitted")" = PENDING_REVIEW ]; then
+  api -X POST -H "$auth" -H 'Content-Type: application/json' -d '' "$base/v2/$item:cancelSubmission" >/dev/null
+  echo "withdrawn from review: $submitted"
+fi
+
 result=$(api -X POST -H "$auth" -T "$zip" "$base/upload/v2/$item:upload")
 # 回應裡有發布者 ID，整行會被 GitHub 當 secret 遮掉，只印用得到的欄位
 echo "upload: $(jq -c '{uploadState, crxVersion}' <<<"$result")"
