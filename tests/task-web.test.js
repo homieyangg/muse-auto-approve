@@ -419,7 +419,9 @@ test('chat cards outside the condition stay on main data path', mainOpts, async 
         const main = await run(build, { ...setup, preferAlways }, MAIN);
         assert.ok(head.fixture.card.hasAttribute('data-maa-approval-id') || name.includes('combined'), label);
         assert.deepEqual(head.clicks, main.clicks, label);
-        assert.deepEqual(head.pending, main.pending, `pending: ${label}`);
+        // The combined card's rows have no sentence of their own, so they no longer take the one main finds beside them
+        const pending = name.includes('combined') ? ['tool.web_fetch|'] : main.pending;
+        assert.deepEqual(head.pending, pending, `pending: ${label}`);
       }
     }
   }

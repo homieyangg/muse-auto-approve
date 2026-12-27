@@ -743,17 +743,46 @@ test('a row without a sentence never takes the one of another row', async () => 
   }
 });
 
-test('a caption outside every row names the chat of rows without a sentence, unless captions disagree', async () => {
-  const card = { text: from('AAA') };
-  const { rows, env } = await run([upload('a'), upload('b')], { specs: [{}, { sentence: from('BBB') }], sync: uploadsFrom('AAA'), card });
+// The sentence beside the rows is about none of them for certain, and a row without its own takes no name from it
+const single = (env, approval) => combinedCard(env.ctx.document, [approval], [], { single: true, text: '要上傳檔案嗎？Nova 想上傳檔案。' }).rows[0];
+
+test('a known row under a caption naming another chat keeps its chat, and so does its leftover card', async () => {
+  const approvals = [upload('b')];
+  const doc = makeDocument();
+  const named = combinedCard(doc, approvals, [], { single: true, text: from('BBB') });
+  const combined = combinedCard(doc, [upload('a'), approvals[0]], [{ sentence: from('CCC') }], { text: from('AAA') });
+  realBridge(doc, approvals);
+  const env = loadContent(doc, uploadsFrom('AAA'));
+  await scanAll(env, 2);
+  named.card.remove();
+  await scanAll(env, 2);
+  combined.card.remove();
+  const left = single(env, approvals[0]);
   await scanAll(env);
-  assert.deepEqual(rows.map(allowed), [true, false]);
+  assert.deepEqual([...combined.rows, left].map(allowed), [false, false, false]);
   assert.deepEqual(env.pending(), [keyOf('b', 'BBB')]);
-  const second = ({ card: el }) => el.append(new El('p', {}, [], from('BBB')));
-  const two = await run([upload('a'), upload('b')], { sync: uploadsFrom('AAA'), card, prepare: second });
-  await scanAll(two.env);
-  assert.deepEqual(two.rows.map(allowed), [false, false]);
-  assert.deepEqual(two.env.pending(), [keyOf('a', ''), keyOf('b', '')]);
+});
+
+test('a decided row that stays visible as a plain line lends its chat to no other row', async () => {
+  const approvals = [upload('a'), upload('b')];
+  const { card, rows, env } = await run(approvals, { specs: [{ sentence: from('AAA') }], sync: uploadsFrom('AAA') });
+  assert.deepEqual(rows.map(allowed), [true, false]);
+  rows[0].el.attrs.delete('role');
+  rows[0].el.attrs.delete('aria-expanded');
+  await scanAll(env);
+  card.remove();
+  const left = single(env, approvals[1]);
+  await scanAll(env);
+  assert.deepEqual([rows[1], left].map(allowed), [false, false]);
+  assert.deepEqual(env.pending(), [keyOf('b', '')]);
+});
+
+test('rows without a sentence wait under one caption and when a second one arrives later', async () => {
+  const { card, rows, env } = await run([upload('a'), upload('b')], { sync: uploadsFrom('AAA'), card: { text: from('AAA') } });
+  card.append(new El('p', {}, [], from('BBB')));
+  await scanAll(env);
+  assert.deepEqual(rows.map(allowed), [false, false]);
+  assert.deepEqual(env.pending(), [keyOf('a', ''), keyOf('b', '')]);
 });
 
 // Two rows from the given chats; row a is decided and muse draws approval b again as a single card without the sentence

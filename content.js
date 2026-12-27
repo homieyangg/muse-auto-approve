@@ -18,6 +18,8 @@ const CARD_SELECTOR = '[data-testid="hatch-inline-approval-card"]:not([data-hatc
 const CHAT_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="chat"]`;
 const SINGLE_SELECTOR = '[data-hatch-single-approval="true"]';
 const REVIEW_RETRY_MS = 10000;
+// How long the popup may still show a card under its old key after a scan read its chat
+const STALE_LIST_MS = 2000;
 const REVIEW_BLOCK_MS = 10 * 60 * 1000;
 const UNREADABLE_DEBOUNCE_MS = 3000;
 const UNREADABLE_REFRESH_MS = 60000;
@@ -52,6 +54,11 @@ let settings = { ...AAM.SETTINGS_DEFAULTS };
 let allowOnce = [];
 // "Just this once" keys already spent on a click, so one press approves one card even before storage catches up
 const usedOnce = new Set();
+// "Just this once" key -> the approval ids it was pressed for. moved: that approval's chat has been read since, so its key
+// is another one now, and the pressed key is good for it alone
+const onceFor = new Map();
+// Key without a chat -> the approval listed under it until a scan read its chat
+const renamed = new Map();
 const handledAt = new WeakMap();
 const handledKeys = new Map();
 const handledIds = new Map();
@@ -232,7 +239,7 @@ function scan() {
       busyCards.add(buttons.body);
       continue;
     }
-    const onceOnly = onceAllowed(key);
+    const onceOnly = onceKey(card);
     const clickable = !!AAM.clickTarget(buttons, settings.preferAlways && !onceOnly);
     if (!clickable || !AAG.canAutoApprove(settings, card, onceOnly)) {
       addWaiting(waiting, pendingItem(card, key));
@@ -272,14 +279,62 @@ function readPage() {
   rememberSeen([...cards.map(([, b]) => b.approvalId), ...previews.map(p => p.getAttribute(ID_ATTR))]);
   const cardReads = cards.map(([node, buttons]) => [node, buttons, cardOf(node, buttons)]);
   const previewReads = previews.map(preview => [preview, previewCard(preview)]);
-  return {
+  const page = {
     cards: cardReads.map(([node, buttons, card]) => [node, buttons, withKnownChat(card)]),
     previews: previewReads.map(([preview, card]) => [preview, withKnownChat(card)]),
   };
+  moveOnce([...page.cards, ...page.previews].map(read => read.at(-1)));
+  return page;
 }
 
-function onceAllowed(key) {
-  return allowOnce.includes(key) && !usedOnce.has(key);
+const onceUnused = key => allowOnce.includes(key) && !usedOnce.has(key);
+const keyWithoutChat = card => AAM.cardKey({ ...card, chat: '' });
+
+// Whether a pressed key is meant for this card: it has that key, or had it when the key was pressed
+function onceFits(card, pressed) {
+  const { ids = [], moved = false } = onceFor.get(pressed) || {};
+  const own = !!card.chatId && ids.includes(card.chatId);
+  return AAM.cardKey(card) === pressed ? !moved || own : own && keyWithoutChat(card) === pressed;
+}
+
+// The unused "Just this once" key this card may be clicked with, or ''
+function onceKey(card) {
+  return [AAM.cardKey(card), keyWithoutChat(card)].find(key => onceUnused(key) && onceFits(card, key)) || '';
+}
+
+// Notes the approvals whose chat was read since the popup listed them without one. A key moved to one that has left the
+// page is dropped, or it would wait in storage for the next card with that key. approvalId is there even when bridge.js did
+// not answer
+function moveOnce(cards) {
+  for (const card of cards) {
+    const key = keyWithoutChat(card);
+    if (!card.chat || !card.chatId) continue;
+    if (!onceUnused(key)) {
+      if (waitingState.get(key)?.ids.includes(card.chatId)) renamed.set(key, { id: card.chatId, at: Date.now() });
+      continue;
+    }
+    const once = onceFor.get(key);
+    if (once && !once.moved && once.ids.includes(card.chatId)) onceFor.set(key, { ids: [card.chatId], moved: true });
+  }
+  dropOldest(renamed);
+  for (const [key, { ids, moved }] of onceFor) {
+    if (!moved || !onceUnused(key) || cards.some(c => ids.includes(c.approvalId))) continue;
+    usedOnce.add(key);
+    updateLocal({ allowOnce: [] }, data => ({ allowOnce: data.allowOnce.filter(k => k !== key) }));
+  }
+}
+
+// Takes the stored keys. A new one is tied to the approvals the popup lists under it, or listed until just now
+function receiveOnce(keys) {
+  for (const key of keys) {
+    if (allowOnce.includes(key)) continue;
+    const late = renamed.get(key);
+    if (late && Date.now() - late.at <= STALE_LIST_MS) onceFor.set(key, { ids: [late.id], moved: true });
+    else onceFor.set(key, { ids: waitingState.get(key)?.ids || [], moved: false });
+    renamed.delete(key);
+  }
+  allowOnce = keys;
+  forgetUsedOnce();
 }
 
 // Asks bridge.js to re-mark the node now: true/false is its fresh answer, null means it did not answer (not loaded, no React data)
@@ -302,7 +357,7 @@ function cardOf(node, buttons) {
   const purchase = buttons.muse ? purchaseState(node, buttons.body) : null;
   const attr = name => (buttons.muse && node.getAttribute(name)) || '';
   const card = { ...AAM.parseCard(labelOf(buttons.body), buttons.heading, attr(POLICY_ATTR), attr(SITE_ATTR)), purchase, approvalId: attr(ID_ATTR), approvalPolicy: attr(POLICY_ATTR), approvalHost: attr(HOST_ATTR) };
-  if (buttons.muse && buttons.body !== node) card.chat = rowChat(node, buttons.body);
+  if (buttons.muse && buttons.body !== node) card.chat = AAM.parseCard(labelOf(node)).chat;
   // The text of a combined card itself may name the chat of any of its rows
   if (buttons.muse && !isBatch(node)) card.chatId = confirmedId(node);
   rememberChat(card.chatId, card.chat);
@@ -315,18 +370,6 @@ function previewCard(preview) {
   const card = { ...AAM.parseCard(labelOf(preview), '', attr(POLICY_ATTR), attr(SITE_ATTR)), purchase, approvalId: attr(ID_ATTR), approvalPolicy: attr(POLICY_ATTR), approvalHost: attr(HOST_ATTR), chatId: confirmedId(preview) };
   rememberChat(card.chatId, card.chat);
   return notePurchase(card);
-}
-
-// The chat a combined card's row names, else the one named outside every row. Captions that name different chats leave
-// open which rows each is about, so they count as none
-function rowChat(row, card) {
-  const chatIn = el => AAM.parseCard(labelOf(el)).chat;
-  const shared = [...new Set(sharedCaptions(card).map(chatIn).filter(Boolean))];
-  return chatIn(row) || (shared.length === 1 ? shared[0] : '');
-}
-
-function sharedCaptions(card) {
-  return [...card.querySelectorAll('p')].filter(p => !p.closest(SUB_APPROVAL_SELECTOR));
 }
 
 // The approval id a node holds, only if bridge.js answered the mark requested for this read: muse reuses nodes, and an id
@@ -385,7 +428,7 @@ function storePurchase() {
 }
 
 function pendingItem(card, key) {
-  return { key, host: card.host, chat: card.chat, title: card.title, action: card.action, policy: card.policy, site: card.site, ...evidenceOf(card) };
+  return { key, host: card.host, chat: card.chat, title: card.title, action: card.action, policy: card.policy, site: card.site, ids: card.chatId ? [card.chatId] : [], ...evidenceOf(card) };
 }
 
 const evidenceOf = item => ({ approvalId: item.approvalId || '', approvalPolicy: item.approvalPolicy || '', approvalHost: item.approvalHost || '', purchase: item.purchase ?? null, mixed: !!item.mixed });
@@ -455,7 +498,7 @@ function addWaiting(waiting, item, keepEarlier = false) {
   const prev = waiting.get(item.key);
   if (!prev) return waiting.set(item.key, item);
   const inputChanged = !!prev.inputChanged || !!item.inputChanged || !sameInput(ruleInput(prev), ruleInput(item));
-  waiting.set(item.key, { ...(keepEarlier ? prev : item), ...mergeCards(prev, item), ...(inputChanged && { inputChanged }) });
+  waiting.set(item.key, { ...(keepEarlier ? prev : item), ...mergeCards(prev, item), ids: [...prev.ids, ...item.ids], ...(inputChanged && { inputChanged }) });
 }
 
 // 同一筆審批剛按過就先跳過等 muse 收掉：右側面板開著時聊天室和面板各一份，批次卡縮回單張卡時也會換新節點。
@@ -508,7 +551,7 @@ function reviewPreviews(previews, now, waiting, canExpand, trustedKeys) {
   let trusted = 0;
   for (const [preview, card] of previews) {
     const key = AAM.cardKey(card);
-    if (!AAG.canAutoApprove(settings, card, onceAllowed(key))) {
+    if (!AAG.canAutoApprove(settings, card, onceKey(card))) {
       addWaiting(waiting, pendingItem(card, key), true);
       continue;
     }
@@ -525,7 +568,8 @@ function reviewPreviews(previews, now, waiting, canExpand, trustedKeys) {
 async function approve(node, buttons, card, key, onceOnly) {
   // Read before this scan's syncWaiting drops the key, which happens before the click resolves
   const waited = waitingState.get(key);
-  if (onceOnly) usedOnce.add(key);
+  if (onceOnly) usedOnce.add(onceOnly);
+  if (onceOnly && card.chatId && !onceFor.get(onceOnly)?.ids.length) onceFor.set(onceOnly, { ids: [card.chatId], moved: false });
   handledAt.set(node, Date.now());
   handledKeys.set(key, { at: Date.now(), surface: buttons.surface });
   if (buttons.approvalId) handledIds.set(buttons.approvalId, Date.now());
@@ -558,24 +602,27 @@ async function approve(node, buttons, card, key, onceOnly) {
     const entry = { ts: Date.now(), key, host: card.host, chat: card.chat, title: card.title, action: card.action, ...logEvidence(shared.evidence), site: card.site, result: 'allowed', kind, ...carried, ...(conflictsWith.length && { conflictsWith }) };
     const log = shared.log.filter(e => !replaced.includes(e));
     const patch = { log: AAM.markConflicts([entry, ...log]).slice(0, AAM.LOG_LIMIT), approvals: data.approvals + 1 };
-    if (onceOnly) patch.allowOnce = data.allowOnce.filter(k => k !== key);
+    if (onceOnly) patch.allowOnce = data.allowOnce.filter(k => k !== onceOnly);
     return patch;
   });
 }
 
-// Re-reads the card on fresh bridge data; a different key means the node now holds another approval.
+// Re-reads the card on fresh bridge data; a different key means the node now holds another approval, unless the scan's
+// approval had no known chat and its chat has been read since. onceOnly is the "Just this once" key in use, or ''.
 // With a target, the buttons are picked again from the attributes that same fresh mark wrote, and the target must still be the pick.
 // option is set for a menu item picked by data: the item must still carry that same option
 function stillAllowed(node, buttons, key, onceOnly, target, reads, option) {
   if (!node.isConnected) return false;
   const card = withKnownChat(cardOf(node, buttons));
+  const named = !reads[0].chat && !!card.chatId && card.chatId === reads[0].chatId && keyWithoutChat(card) === key;
   reads.push(card);
-  if (AAM.cardKey(card) !== key || !AAG.canAutoApprove(settings, card, onceOnly)) return false;
+  if ((AAM.cardKey(card) !== key && !named) || (onceOnly && !onceFits(card, onceOnly)) || !AAG.canAutoApprove(settings, card, onceOnly)) return false;
   if (!target) return true;
   // A card sent to the text rules must be sent there again by the attributes this fresh mark wrote, for the same approval
   if (buttons.textRules) return freshlyMarked(node) && (node.getAttribute(ID_ATTR) || '') === buttons.approvalId && takesTextRules(node);
   // Without data the check stays main's, except that data turning up since the scan sends the card back to the next scan
-  if (!buttons.data) return !cardState(node) && !isBatch(node);
+  // or that the node was reused for another approval
+  if (!buttons.data) return !cardState(node) && !isBatch(node) && !(buttons.muse && freshlyMarked(node) && (node.getAttribute(ID_ATTR) || '') !== buttons.approvalId);
   if (!freshlyMarked(node) || (node.getAttribute(ID_ATTR) || '') !== (buttons.approvalId || '')) return false;
   if (option) return cardState(node) === 'clean' && JSON.stringify(optionOf(target)) === JSON.stringify(option);
   return AAM.samePick(buttons, findAllowButtons(node), target);
@@ -598,7 +645,7 @@ function releaseRefused(node, buttons, key, onceOnly, evidence, held, reads) {
   handledKeys.delete(key);
   if (buttons.approvalId) handledIds.delete(buttons.approvalId);
   settleUntil.delete(buttons.body);
-  if (onceOnly) usedOnce.delete(key);
+  if (onceOnly) usedOnce.delete(onceOnly);
   console.info('[MAA] click refused on fresh data', key);
   scheduleScan();
 }
@@ -656,6 +703,7 @@ function syncWaiting(waiting, now, tracking, trustedKeys = new Set()) {
   for (const w of added) waitingState.set(w.key, { ...w, ts: now });
   for (const k of gone) waitingState.delete(k);
   const refreshed = refreshEvidence(waiting, added);
+  for (const w of waiting) waitingState.get(w.key).ids = w.ids;
   if (!waitingState.size) blockedBanner = { text: '', at: 0 };
   // A card that left because the extension is clicking it, or will (trusted now, or a trusted preview it expands), keeps its
   // 'pending' row for the click to replace. Once nothing on the page is handling it, the row turns 'handled' as on main
@@ -762,7 +810,8 @@ function reportTaskSource(node, text, batch) {
   if (source || !batch) return source;
   // A shared caption can describe the whole batch. Text inside a sibling item cannot.
   const card = node.closest(CHAT_CARD_SELECTOR);
-  return AAM.reportSource(sharedCaptions(card).map(labelOf).join(' '));
+  const captions = [...card.querySelectorAll('p')].filter(p => !p.closest(SUB_APPROVAL_SELECTOR));
+  return AAM.reportSource(captions.map(labelOf).join(' '));
 }
 
 function unreadableDetails(node, tracked) {
@@ -868,7 +917,7 @@ function updateLocal(defaults, fn) {
 
 // A spent key leaves usedOnce once storage drops it, so a later "just this once" for the same card works again
 function forgetUsedOnce() {
-  for (const key of usedOnce) if (!allowOnce.includes(key)) usedOnce.delete(key);
+  for (const store of [usedOnce, onceFor]) for (const key of store.keys()) if (!allowOnce.includes(key)) store.delete(key);
 }
 
 let pending = null;
@@ -887,18 +936,14 @@ chrome.storage.sync.get(AAM.SETTINGS_DEFAULTS, stored => {
   scheduleScan();
 });
 chrome.storage.local.get({ allowOnce: [] }, stored => {
-  allowOnce = stored.allowOnce;
-  forgetUsedOnce();
+  receiveOnce(stored.allowOnce);
   scheduleScan();
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'sync') {
     for (const key of Object.keys(AAM.SETTINGS_DEFAULTS)) if (changes[key]) settings[key] = changes[key].newValue ?? AAM.SETTINGS_DEFAULTS[key];
   }
-  if (area === 'local' && changes.allowOnce) {
-    allowOnce = changes.allowOnce.newValue || [];
-    forgetUsedOnce();
-  }
+  if (area === 'local' && changes.allowOnce) receiveOnce(changes.allowOnce.newValue || []);
   if (area === 'sync' || (area === 'local' && changes.allowOnce)) {
     blockedBanner = { text: '', at: 0 };
     lastReviewAt = 0;
