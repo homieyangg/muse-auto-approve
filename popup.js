@@ -20,8 +20,8 @@ let local = { ...AAM.LOCAL_DEFAULTS };
 let pendingByTab = {};
 let newsExpanded = false;
 const resolved = new Set();
-// Scopes picked in the waiting list, kept because every storage change draws the list again. Also kept by approval id: a
-// card's key changes once its chat is known
+// Scopes picked in the waiting list, by approval id (by key for a request without one): every storage change draws the list
+// again
 const pickedScopes = new Map();
 
 async function loadState() {
@@ -159,14 +159,15 @@ function scopeOptions(item) {
   return scopes;
 }
 
-const pickKeys = item => [item.key, AAM.onceEntry(item.onceId, item.key)];
+const pickEntry = item => AAM.onceEntry(item.onceId, item.key);
 
-// The scope the user picked, else the first one. A picked scope that is no longer offered becomes "Just this once",
-// the narrowest, and not the first one, which is wider
-function selectedScope(item, scopes) {
-  const picked = pickKeys(item).map(k => pickedScopes.get(k)).find(Boolean);
-  if (!picked) return scopes[0];
-  return scopes.includes(picked) ? picked : 'once';
+// The scope picked for this request, else the first one. "Just this once" when the picked scope is no longer offered, or
+// when a picked request left the list: this may be that request, read with another id or key
+function selectedScope(item, scopes, items) {
+  const picked = pickedScopes.get(pickEntry(item));
+  if (picked) return scopes.includes(picked) ? picked : 'once';
+  const listed = new Set(items.map(pickEntry));
+  return [...pickedScopes.keys()].some(entry => !listed.has(entry)) ? 'once' : scopes[0];
 }
 
 function scopeRadio(name, scope, checked) {
@@ -180,7 +181,7 @@ function scopeRadio(name, scope, checked) {
   return wrap;
 }
 
-function pendingCard(item) {
+function pendingCard(item, items) {
   const node = $('#tpl-pending').content.firstElementChild.cloneNode(true);
   I18N.apply(node);
   node.querySelector('.req-site').textContent = label(item);
@@ -190,10 +191,10 @@ function pendingCard(item) {
   note.hidden = !reason;
   note.textContent = reason ? t(reason) : '';
   const scopes = scopeOptions(item);
-  const selected = selectedScope(item, scopes);
+  const selected = selectedScope(item, scopes, items);
   const scopeList = node.querySelector('.scopes');
   scopeList.append(...scopes.map(scope => scopeRadio(`scope-${item.key}`, scope, scope === selected)));
-  scopeList.addEventListener('change', e => pickKeys(item).forEach(k => pickedScopes.set(k, e.target.value)));
+  scopeList.addEventListener('change', e => pickedScopes.set(pickEntry(item), e.target.value));
   node.querySelector('[data-act=allow]').addEventListener('click', () => {
     allowPending(item, node.querySelector('input[type=radio]:checked').value);
   });
@@ -203,13 +204,18 @@ function pendingCard(item) {
 
 function renderPending() {
   const items = pendingItems();
-  $('#pending-list').replaceChildren(...items.map(pendingCard));
+  $('#pending-list').replaceChildren(...items.map(item => pendingCard(item, items)));
   $('#pending-empty').hidden = items.length > 0;
+}
+
+function settle(item) {
+  resolved.add(item.key);
+  pickedScopes.delete(pickEntry(item));
 }
 
 // 依選的範圍加進信任清單；「只允許這一次」交給 content script 按掉那張卡，但不記住
 async function allowPending(item, scope) {
-  resolved.add(item.key);
+  settle(item);
   if (scope === 'once') {
     render();
     const entry = AAM.onceEntry(item.onceId, item.key);
@@ -222,7 +228,7 @@ async function allowPending(item, scope) {
 }
 
 async function dismissPending(item) {
-  resolved.add(item.key);
+  settle(item);
   render();
   const log = AAM.markConflicts(local.log.map(e => (e.key === item.key && e.result === 'pending' ? { ...e, result: 'skipped' } : e)));
   await chrome.storage.local.set({ dismissed: [...new Set([...local.dismissed, item.key])], log });

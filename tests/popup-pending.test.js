@@ -71,7 +71,7 @@ function popup(items, sync = {}) {
       radios(cards()[i]).forEach(r => { r.checked = r === target; });
       await cards()[i].querySelector('.scopes').fire('change', target);
     },
-    allow: (i = 0) => cards()[i].querySelector('[data-act=allow]').fire('click'),
+    async press(act, i = 0) { await cards()[i].querySelector(`[data-act=${act}]`).fire('click'); await flush(); },
     async setItems(next) { await area('session').set({ pendingByTab: { 1: next } }); await flush(); },
     async touch() { await area('local').set({ approvals: 1 }); await flush(); },
   };
@@ -90,8 +90,7 @@ for (const [name, item, first] of [['website', site(), 'site'], ['action', actio
     await page.touch();
     assert.notEqual(page.cards()[0], before, 'the list was not drawn again');
     assert.deepEqual(page.checked(), ['once']);
-    await page.allow();
-    await flush();
+    await page.press('allow');
     assert.deepEqual(plain(page.store.local.allowOnce), [`id:${item.onceId}`]);
     assert.deepEqual(plain([page.store.sync.sites, page.store.sync.actions, page.store.sync.chats]), [[], [], []]);
   });
@@ -107,17 +106,22 @@ test('every scope stays picked, and the last pick counts', async () => {
   }
 });
 
-test('a pick belongs to its own card, also when the order changes or the card is gone for one draw', async () => {
+test('a pick belongs to its own card, also when the order changes', async () => {
   const page = popup([site(), action()]);
   await flush();
   assert.deepEqual([page.checked(0), page.checked(1)], [['action'], ['site']]);
-  await page.pick('once', 1);
+  await page.pick('chat', 1);
   await page.setItems([site({ ts: 3 }), action()]);
-  assert.deepEqual([page.checked(0), page.checked(1)], [['once'], ['action']]);
-  await page.setItems([action()]);
-  assert.deepEqual(page.checked(), ['action']);
-  await page.setItems([site(), action()]);
-  assert.deepEqual([page.checked(0), page.checked(1)], [['action'], ['once']]);
+  assert.deepEqual([page.checked(0), page.checked(1)], [['chat'], ['action']]);
+});
+
+test('a pick is back when its card was gone for one draw', async () => {
+  const page = popup([site()]);
+  await flush();
+  await page.pick('siteChat');
+  await page.setItems([]);
+  await page.setItems([site()]);
+  assert.deepEqual(page.checked(), ['siteChat']);
 });
 
 test('the pick follows the approval when its chat becomes known', async () => {
@@ -143,3 +147,51 @@ test('cards without an approval id do not share a pick', async () => {
   await page.touch();
   assert.deepEqual([page.checked(0), page.checked(1)], [['action'], ['once']]);
 });
+
+test('an earlier pick on the same key does not replace the pick for this approval', async () => {
+  const page = popup([site({ onceId: 'id-9', ts: 2 }), site({ key: 'a.example|', chat: '' })]);
+  await flush();
+  await page.pick('chat', 0);
+  await page.setItems([site({ key: 'a.example|', chat: '' })]);
+  await page.pick('once');
+  await page.setItems([site()]);
+  assert.deepEqual(page.checked(), ['once']);
+  await page.press('allow');
+  assert.deepEqual(plain([page.store.sync.sites, page.store.sync.chats, page.store.local.allowOnce]), [[], [], ['id:id-1']]);
+});
+
+for (const gap of [false, true]) {
+  test(`another approval with the same key does not take over the pick${gap ? ', also after an empty list' : ''}`, async () => {
+    const page = popup([action()]);
+    await flush();
+    await page.pick('chat');
+    if (gap) await page.setItems([]);
+    await page.setItems([action({ onceId: 'id-3', title: 'Send mail to all' })]);
+    assert.deepEqual(page.checked(), ['once']);
+  });
+}
+
+for (const [name, before, after] of [
+  ['id and key appear together', action({ key: 'Send mail|Chat', policy: '', onceId: '' }), action()],
+  ['id and chat appear together', site({ key: 'a.example|', chat: '', onceId: '' }), site()],
+  ['id and key are lost together', action(), action({ key: 'Send mail|Chat', policy: '', onceId: '' })],
+]) {
+  test(`"Just this once" is not lost when ${name}`, async () => {
+    const page = popup([before]);
+    await flush();
+    await page.pick('once');
+    await page.setItems([after]);
+    assert.deepEqual(page.checked(), ['once']);
+  });
+}
+
+for (const act of ['allow', 'dismiss']) {
+  test(`after ${act} on a picked card, the others still start on the first scope`, async () => {
+    const page = popup([site(), action()]);
+    await flush();
+    await page.pick('siteChat', 1);
+    await page.press(act, 1);
+    assert.deepEqual(page.cards().length, 1);
+    assert.deepEqual(page.checked(), ['action']);
+  });
+}
