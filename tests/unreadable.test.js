@@ -206,6 +206,31 @@ test('chat card with only an expander button is not counted', () => {
   assert.equal(env.store.local.unreadable.count, 0);
 });
 
+test('collapsed batch details keep visible decisions, but hiding the buttons resets the report timer', () => {
+  const env = makeContentEnv();
+  const card = makeCard(env.body, { withButtons: false });
+  const item = card.append(new El('div', { role: 'button', 'aria-expanded': 'false' }, [
+    new El('button', { 'data-hatch-approval-primary-action': 'true' }, [], 'Allow once'),
+    new El('button', {}, [], 'Deny'),
+  ]));
+  let visible = true;
+  for (const button of item.querySelectorAll('button')) button.checkVisibility = options => visible || !options.checkVisibilityCSS;
+  env.scanAt(10000);
+  env.scanAt(13000);
+  assert.equal(env.store.local.unreadable.count, 1);
+  visible = false;
+  env.scanAt(13100);
+  assert.equal(env.store.local.unreadable.count, 0);
+  env.scanAt(17000);
+  assert.equal(env.store.local.unreadable.count, 0);
+  visible = true;
+  env.scanAt(18000);
+  env.scanAt(20999);
+  assert.equal(env.store.local.unreadable.count, 0);
+  env.scanAt(21000);
+  assert.equal(env.store.local.unreadable.count, 1);
+});
+
 test('a page lang that is not a language code is stored as empty', () => {
   const env = makeContentEnv({ lang: 'https://private.corp.example/secret', startNow: 10000 });
   makeCard(env.body, { dataPath: 'missing' });

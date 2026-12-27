@@ -76,9 +76,15 @@ function labelOf(el) {
   return (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
 }
 
-function isClickable(el) {
-  if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+function isVisible(el) {
+  // Content of a closed details element can still have client rects. Opacity is not checked: muse's allow menu fades in
+  // from 0, and a background tab may not run that animation
+  if (el.checkVisibility) return el.checkVisibility({ checkVisibilityCSS: true });
   return el.getClientRects().length > 0;
+}
+
+function isClickable(el) {
+  return !el.disabled && el.getAttribute('aria-disabled') !== 'true' && isVisible(el);
 }
 
 // Picks by the card state and option attributes bridge.js wrote on a marked muse card; without them by button text as on main
@@ -146,7 +152,7 @@ function approvalCards() {
       const found = (node.hasAttribute(ID_ATTR) || hasDeny(node)) && findAllowButtons(node);
       // A card whose options were read but offer nothing that may be clicked is still listed as waiting
       const state = cardState(node);
-      const buttons = found || (state && { always: null, once: null, data: true, state });
+      const buttons = found || (state && isVisible(node) && { always: null, once: null, data: true, state });
       if (!buttons) continue;
       const surface = card.getAttribute('data-hatch-approval-surface') || '';
       cards.set(node, { ...buttons, menu: node.querySelector(MENU_SELECTOR), body: card, heading, surface, approvalId: node.getAttribute(ID_ATTR) || '', muse: true, textRules: takesTextRules(node) });
@@ -531,7 +537,7 @@ async function clickAllow(node, buttons, preferAlways, allowed) {
   const inPlace = item
     ? node.contains(menu) && !!document.getElementById(menu.getAttribute('aria-controls'))?.contains(item)
     : !!target && target.isConnected && node.contains(target);
-  if (!inPlace || !allowed(target)) {
+  if (!inPlace || !allowed(target) || !isClickable(target) || (item && !isVisible(menu))) {
     if (item) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     return null;
   }
