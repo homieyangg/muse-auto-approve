@@ -196,7 +196,8 @@ async function allowPending(item, scope) {
   resolved.add(item.key);
   if (scope === 'once') {
     render();
-    await chrome.storage.local.set({ allowOnce: [...new Set([...local.allowOnce, item.key])] });
+    const entry = AAM.onceEntry(item.onceId, item.key);
+    await chrome.storage.local.set({ allowOnce: [...local.allowOnce.filter(e => e !== entry), entry].slice(-AAM.ONCE_LIMIT) });
   } else if (scope === 'chat') {
     await saveSettings({ chats: AAM.addChatRule(settings.chats, item.chat) });
   } else {

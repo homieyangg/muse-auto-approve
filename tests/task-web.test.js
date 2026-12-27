@@ -476,11 +476,11 @@ test('the pre-click re-check needs a fresh mark that still sends the same approv
         approval = grantApproval();
         fixture = grantCard({ approval });
         return fixture;
-      }, onceOnly ? {} : ALL_ACTIONS, HEAD_SOURCES, { onMark: () => onMark(++n, approval, fixture), local: onceOnly ? { allowOnce: [KEY] } : {} });
+      }, onceOnly ? {} : ALL_ACTIONS, HEAD_SOURCES, { onMark: () => onMark(++n, approval, fixture), local: onceOnly ? { allowOnce: [`id:${ID}`] } : {} });
       assert.deepEqual(result.clicks.slice(0, 2), [0, 0], `${name}, onceOnly ${onceOnly}`);
     }
   }
-  const once = await run(() => grantCard(), {}, HEAD_SOURCES, { local: { allowOnce: [KEY] } });
+  const once = await run(() => grantCard(), {}, HEAD_SOURCES, { local: { allowOnce: [`id:${ID}`] } });
   assert.deepEqual(once.clicks, [1, 0], 'just this once from the popup');
 });
 

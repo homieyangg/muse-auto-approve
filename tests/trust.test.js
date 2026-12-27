@@ -266,6 +266,21 @@ test('the pure plan matches what the pages write', () => {
   }
 });
 
+test('"Just this once" saves the approval id, or the key without one, and keeps only the newest entries', async () => {
+  const { item } = card('website', 'Chat A');
+  const save = async (allowOnce, patch) => {
+    const env = pageEnv({ sources: HEAD_POPUP(), local: { allowOnce } });
+    await flush();
+    await env.run('allowPending')({ ...item, ...patch }, 'once');
+    return plain(env.store.local.allowOnce);
+  };
+  assert.deepEqual(await save([], { onceId: 'appr-a' }), ['id:appr-a']);
+  assert.deepEqual(await save([], { onceId: '' }), [item.key]);
+  assert.deepEqual(await save(['id:appr-a', 'old.example|'], { onceId: 'appr-a' }), ['old.example|', 'id:appr-a']);
+  const many = Array.from({ length: AAM.ONCE_LIMIT }, (_, i) => `id:x${i}`);
+  assert.deepEqual(await save(many, { onceId: 'appr-a' }), [...many.slice(1), 'id:appr-a']);
+});
+
 test('the Waiting list writes what it wrote on main, for every scope', { skip: NO_MAIN }, async () => {
   for (const kind of KINDS) {
     for (const chat of CHATS) {
