@@ -133,7 +133,7 @@ function makeContentEnv({ lang = 'en', sync = {}, allowOnce = [], startNow = 100
 }
 
 function makeCard(body, { surface = 'chat', id = 'appr-1', dataPath = '', withButtons = true, text = 'Access secret-bank.example.com? This task is from Private Chat.' } = {}) {
-  const attrs = { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': surface };
+  const attrs = { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': surface, 'data-hatch-single-approval': 'true' };
   if (id) attrs['data-maa-approval-id'] = id;
   if (dataPath) attrs['data-maa-data-path'] = dataPath;
   const buttons = withButtons ? [new El('button', {}, [], 'Allow once'), new El('button', {}, [], 'Deny')] : [];

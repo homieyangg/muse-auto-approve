@@ -318,6 +318,7 @@ function panelCard({ itemText = 'Always allow this site', primaryText = 'Allow o
   const menu = new El('button', { 'aria-haspopup': 'menu', 'aria-expanded': 'true', 'aria-controls': 'menu-test-1' }, [], 'More allow options');
   const deny = new El('button', {}, [], 'Deny');
   const attrs = { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': surface };
+  if (surface === 'chat') attrs['data-hatch-single-approval'] = 'true';
   if (!bare) attrs['data-maa-approval-id'] = 'appr-test-50';
   const card = new El('div', attrs, [new El('p', {}, [], 'Access example.com? The assistant wants to open this website.'), new El('div', {}, [primary, menu, deny])]);
   doc.body.append(card);
@@ -419,11 +420,13 @@ test('a chat card read from data never opens a menu: it clicks its once button i
   const { card, buttons } = accessCard([SAFE_BUTTONS[0], SAFE_BUTTONS[2]], { options: SAFE_OPTIONS });
   const item = new El('div', { role: 'menuitem' }, [], 'Always allow this site');
   doc.body.append(new El('div', { id: 'menu-test-2', role: 'menu' }, [item]));
-  card.children[1].append(new El('button', { 'aria-haspopup': 'menu', 'aria-expanded': 'true', 'aria-controls': 'menu-test-2' }, [], 'More allow options'));
+  card.children[1].append(new El('button', { 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': 'menu-test-2' }, [], 'More allow options'));
+  let opened = 0;
+  doc.addEventListener('pointerdown', () => opened++);
   const { ctx } = loadContent({ mode: 'all' });
   ctx.scan();
   await menuWait();
-  assert.deepEqual([...buttons.map(b => b.clicks), item.clicks], [1, 0, 0]);
+  assert.deepEqual([...buttons.map(b => b.clicks), item.clicks, opened], [1, 0, 0, 0]);
 });
 
 // An action card bridge.js marked with its policy; the log keeps policy and purchase so a row can be trusted later
