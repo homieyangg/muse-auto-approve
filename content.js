@@ -16,6 +16,7 @@ const MENU_WAIT_MS = 1000;
 const BACKGROUND_SURFACE_SELECTOR = '[data-testid="hatch-inline-approval-card"][data-hatch-background-approval-surface="true"]';
 const CARD_SELECTOR = '[data-testid="hatch-inline-approval-card"]:not([data-hatch-background-approval-surface="true"])';
 const CHAT_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="chat"]`;
+const SINGLE_SELECTOR = '[data-hatch-single-approval="true"]';
 const REVIEW_RETRY_MS = 10000;
 const REVIEW_BLOCK_MS = 10 * 60 * 1000;
 const UNREADABLE_DEBOUNCE_MS = 3000;
@@ -125,9 +126,15 @@ function takesTextRules(scope) {
   return AAM.takesTextRules({ state: scope.getAttribute(STATE_ATTR), policy: scope.getAttribute(POLICY_ATTR), menu: !!scope.querySelector(MENU_SELECTOR), buttons });
 }
 
-// A chat card holding several approvals, as opposed to one of its rows
+// A combined chat card, as opposed to one of its rows or a single card. bridge.js tells from data; for a card it could not
+// read, rows or several allow buttons without muse's single-card attribute do
 function isBatch(scope) {
-  return scope.matches(CHAT_CARD_SELECTOR) && scope.getAttribute(LAYOUT_ATTR) === 'batch';
+  if (!scope.matches(CHAT_CARD_SELECTOR)) return false;
+  if (scope.getAttribute(LAYOUT_ATTR) === 'batch') return true;
+  if (scope.getAttribute(STATE_ATTR)) return false;
+  if ([...scope.querySelectorAll(SUB_APPROVAL_SELECTOR)].some(row => row.querySelector(BUTTON_SELECTOR))) return true;
+  const allows = [...scope.querySelectorAll(BUTTON_SELECTOR)].filter(b => b.matches(PRIMARY_SELECTOR) || ALWAYS_RE.test(labelOf(b)));
+  return !scope.matches(SINGLE_SELECTOR) && allows.length > 1;
 }
 
 // 從按鈕區往上找第一層有按鈕以外文字的容器（卡片本體），只用它判斷是不是外聯審批，不再往外爬
@@ -166,7 +173,7 @@ function approvalCards() {
       const state = cardState(node);
       const buttons = found || (state && isVisible(node) && { always: null, once: null, data: true, state });
       if (!buttons) continue;
-      // The buttons of a combined card itself allow every approval at once: without rows it only waits
+      // The buttons of a combined card itself allow every approval at once: without usable rows it only waits
       if (isBatch(node)) Object.assign(buttons, { always: null, once: null });
       const surface = card.getAttribute('data-hatch-approval-surface') || '';
       cards.set(node, { ...buttons, menu: node.querySelector(MENU_SELECTOR), body: card, heading, surface, approvalId: node.getAttribute(ID_ATTR) || '', muse: true, textRules: takesTextRules(node) });

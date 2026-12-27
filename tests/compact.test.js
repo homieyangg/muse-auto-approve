@@ -83,6 +83,9 @@ function makeDocument() {
   return html.doc;
 }
 
+// content.js's delays and the waits below run at a fifth of their length, in the same order
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms / 5));
+
 function loadContent(doc, sync) {
   const reports = [];
   const store = { sync: { ...AAM.SETTINGS_DEFAULTS, ...sync }, local: { ...AAM.LOCAL_DEFAULTS } };
@@ -101,7 +104,7 @@ function loadContent(doc, sync) {
     Date: class extends Date { static now() { return clock.now; } },
     MutationObserver: class { observe() {} disconnect() {} },
     CustomEvent: Ev, KeyboardEvent: Ev, PointerEvent: Ev,
-    setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+    setTimeout: (fn, ms) => setTimeout(fn, ms / 5), clearTimeout, setInterval: () => 0, clearInterval() {},
     chrome: {
       runtime: { id: 'test', sendMessage(msg) { reports.push(msg); return Promise.resolve(); } },
       storage: { sync: area('sync'), local: area('local'), onChanged: { addListener() {} } },
@@ -159,17 +162,17 @@ function compactRow(doc, approval, spec = {}) {
   const options = approval.serverPresentation.decisionOptions || [];
   const allow = options.filter(o => !o.kind.startsWith('deny'));
   const deny = options.find(o => o.kind.startsWith('deny')) || { kind: 'deny', labelText: '拒絕' };
-  const { primaryText = allow[0]?.labelText ?? '允許一次', denyKey = `${id}-compact-deny-0-${deny.kind}`, items = allow.slice(1), itemKey = (o, i) => `${id}-compact-allow-${i}-${o.kind}`, itemLabel = o => o.labelText, componentOptions = options } = spec;
+  const { primaryText = allow[0]?.labelText ?? '允許一次', denyKey = `${id}-compact-deny-0-${deny.kind}`, items = allow.slice(1), itemKey = (o, i) => `${id}-compact-allow-${i}-${o.kind}`, itemLabel = o => o.labelText, componentOptions = options, itemDisabled = false, missing = [], allowDepth = 3 } = spec;
   const primary = new El('button', { 'data-hatch-approval-primary-action': 'true' }, [], primaryText);
   const trigger = new El('button', { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, [], '');
   const denyButton = new El('button', {}, [], deny.labelText);
-  const buttons = [primary, ...(items.length ? [trigger] : []), denyButton];
+  const buttons = [primary, ...(items.length ? [trigger] : []), denyButton].filter(b => !missing.includes(b === primary ? 'allow' : b === denyButton ? 'deny' : ''));
   const el = new El('div', { role: 'button', 'aria-expanded': 'true' }, [new El('span', { title: 'heading' }, [], `上傳 ${id}`), new El('div', {}, buttons)]);
-  const allowChain = chain(primary, 3, { 2: { props: { label: primaryText, onClick() {} } } });
+  const allowChain = chain(primary, allowDepth, { 2: { props: { label: primaryText, onClick() {} } } });
   const denyChain = chain(denyButton, 3, { 2: { key: denyKey, props: { label: deny.labelText } } });
   const menuChain = chain(trigger, 25);
   const itemEls = items.map(o => new El('div', { role: 'menuitem' }, [], itemLabel(o)));
-  const itemChains = itemEls.map((item, i) => chain(item, 12, { 12: { key: itemKey(items[i], i), props: { label: itemLabel(items[i]), disabled: false, onSelect() {} } } }));
+  const itemChains = itemEls.map((item, i) => chain(item, 12, { 12: { key: itemKey(items[i], i), props: { label: itemLabel(items[i]), disabled: itemDisabled, onSelect() {} } } }));
   link(menuChain.top, [menuChain.top.child, ...itemChains.map(c => c.top)]);
   const decision = { memoizedProps: { approval, decisionOptions: componentOptions, isDisabled: false, trackingMetadata: {}, onDecide() {} } };
   link(decision, [allowChain.top, ...(items.length ? [menuChain.top] : []), denyChain.top]);
@@ -178,7 +181,7 @@ function compactRow(doc, approval, spec = {}) {
   el.__reactFiber$test = host;
   const comp = { memoizedProps: { approval } };
   link(comp, [host]);
-  const row = { el, comp, decision, primary, trigger, deny: denyButton, items: itemEls, opened: 0, list: null, primaryFiber: allowChain.fibers[2], keyed: [denyChain.fibers[2], ...itemChains.map(c => c.top)], onOpen: () => {} };
+  const row = { el, comp, decision, primary, trigger, deny: denyButton, items: itemEls, opened: 0, list: null, primaryFiber: allowChain.fibers[2], denyFiber: denyChain.fibers[2], keyed: [denyChain.fibers[2], ...itemChains.map(c => c.top)], onOpen: () => {} };
   row.setOpen = open => {
     trigger.setAttribute('aria-expanded', String(open));
     if (open) {
@@ -195,19 +198,20 @@ function compactRow(doc, approval, spec = {}) {
   return row;
 }
 
-// The combined card with its rows and, below them, the three buttons for all approvals at once
-function combinedCard(doc, approvals, specs = [], { surface = 'chat', single = false } = {}) {
+// The combined card with its rows and, below them, the three buttons for all approvals at once. single: a card for one
+// approval without them, under a list of that approval. rowsDrawn false: the rows are not in the page yet
+function combinedCard(doc, approvals, specs = [], { surface = 'chat', single = false, rowsDrawn = true, allTexts = ['全部允許一次', '全部一律允許', '全部拒絕'], text = 'Nova 需要核准才能繼續。' } = {}) {
   const container = {};
   const root = { stateNode: container, memoizedProps: {} };
   container.current = root;
   const rows = approvals.map((a, i) => compactRow(doc, a, specs[i]));
-  const all = single ? [] : ['全部允許一次', '全部一律允許', '全部拒絕'].map((text, i) => new El('button', i ? {} : { 'data-hatch-approval-primary-action': 'true' }, [], text));
+  const all = single ? [] : allTexts.map((t, i) => new El('button', i ? {} : { 'data-hatch-approval-primary-action': 'true' }, [], t));
   const cardHost = { memoizedProps: {} };
-  const comp = { memoizedProps: single ? {} : { approvals } };
+  const comp = { memoizedProps: { approvals } };
   link(root, [comp]);
   link(comp, [cardHost]);
   link(cardHost, [...rows.map(r => r.comp), ...all.map(b => chain(b, 3).top)]);
-  const card = new El('div', { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': surface }, [new El('p', {}, [], 'Nova 需要核准才能繼續。'), ...rows.map(r => r.el), ...all]);
+  const card = new El('div', { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': surface, ...(single && { 'data-hatch-single-approval': 'true' }) }, [new El('p', {}, [], text), ...(rowsDrawn ? rows.map(r => r.el) : []), ...all]);
   card.__reactFiber$test = single ? rows[0].decision : cardHost;
   if (single) rows[0].el.attrs.delete('role');
   doc.body.append(card);
@@ -216,10 +220,10 @@ function combinedCard(doc, approvals, specs = [], { surface = 'chat', single = f
   return { card, rows, all };
 }
 
-function realBridge(doc, pending) {
+function realBridge(doc, pending, premark = true) {
   const pendingById = id => pending.find(a => a.approvalId === id) || null;
   globalThis.document = doc;
-  for (const el of doc.querySelectorAll('[data-testid="hatch-inline-approval-card"], [aria-expanded]')) markItem(el, undefined, pendingById);
+  if (premark) for (const el of doc.querySelectorAll('[data-testid="hatch-inline-approval-card"], [aria-expanded]')) markItem(el, undefined, pendingById);
   doc.addEventListener('maa-mark', e => {
     e.target.removeAttribute('data-maa-marked');
     if (markItem(e.target, undefined, pendingById)) e.target.setAttribute('data-maa-marked', e.target.getAttribute('data-maa-mark-request') || '');
@@ -227,21 +231,23 @@ function realBridge(doc, pending) {
 }
 
 const EVERYTHING = { mode: 'all', includeActions: true };
-const menuWait = () => new Promise(resolve => setTimeout(resolve, 180));
+const menuWait = () => sleep(180);
 
-// Builds a card, marks it, scans once and waits long enough for one menu to open and be answered
-async function run(approvals, { specs, sync = EVERYTHING, pending = approvals, card: cardOptions, prepare = () => {} } = {}) {
+// Builds a card, marks it, scans once and waits long enough for one menu to open and be answered. premark false: bridge.js
+// has not marked anything before the scan
+async function run(approvals, { specs, sync = EVERYTHING, pending = approvals, card: cardOptions, prepare = () => {}, premark, wait = menuWait } = {}) {
   const doc = makeDocument();
   const card = combinedCard(doc, approvals, specs, cardOptions);
   prepare(card);
-  realBridge(doc, pending);
+  realBridge(doc, pending, premark);
   const env = loadContent(doc, sync);
   env.ctx.scan();
-  await menuWait();
+  await wait();
   const [row] = card.rows;
   return { ...card, row, env, clicks: { once: row.primary.clicks, items: row.items.map(i => i.clicks), deny: row.deny.clicks }, state: row.el.getAttribute('data-maa-state') };
 }
 
+const PREFER_ONCE = { ...EVERYTHING, preferAlways: false };
 const kindOf = el => el.getAttribute('data-maa-option-kind');
 const unreadable = env => {
   env.ctx.scan();
@@ -310,11 +316,18 @@ test('a deny key of another approval: once at most, never the menu, and the row 
   assert.equal(result.row.opened, 0);
   const { count, groups } = unreadable(result.env);
   assert.deepEqual([count, groups[0].reason], [1, 'inconsistent options']);
+  const short = await run([upload('a'), upload('b')], { specs: [{ denyKey: 'a-compact-deny-x' }] });
+  assert.equal(short.row.el.getAttribute('data-maa-read-error'), 'inconsistent options');
 });
 
 test('an unconfirmed menu item is not clicked, nor is any item beside it', async () => {
   const [once, always, deny] = uploadOptions(ZH);
   const domain = opt('allow_always', 'allow_always_scoped', '一律允許此網域', 'destination_domain');
+  const lists = {
+    'one bad item of two': [once, always, domain, deny],
+    'same label as a broad option': [once, always, { ...BROAD, labelText: always.labelText }, deny],
+    'no label': [once, { ...always, labelText: undefined }, deny],
+  };
   const cases = {
     'key of another approval': { itemKey: (o, i) => `b-compact-allow-${i}-${o.kind}` },
     'index off by one': { itemKey: (o, i) => `a-compact-allow-${i + 1}-${o.kind}` },
@@ -322,9 +335,12 @@ test('an unconfirmed menu item is not clicked, nor is any item beside it', async
     'label is not the option text': { itemLabel: () => '一律允許' },
     'one bad item of two': { itemKey: (o, i) => (i ? `b-compact-allow-${i}-${o.kind}` : `a-compact-allow-${i}-${o.kind}`) },
     'no key': { itemKey: () => null },
+    'key cut short': { itemKey: () => 'a-compact-allow-x' },
+    'same label as a broad option': {},
+    'no label': { itemLabel: () => '' },
   };
   for (const [name, spec] of Object.entries(cases)) {
-    const options = name === 'one bad item of two' ? [once, always, domain, deny] : [once, always, deny];
+    const options = lists[name] || [once, always, deny];
     const result = await run([upload('a', options), upload('b')], { specs: [spec] });
     assert.equal(result.state, 'clean', name);
     assert.deepEqual(result.clicks, { once: 1, items: options.slice(2).map(() => 0), deny: 0 }, name);
@@ -348,6 +364,7 @@ test('an unconfirmed allow button is clicked as once only if no option it could 
     ['unknown text, broad option', [once, BROAD, deny], { primaryText: '允許' }, 0],
     ['no labelText, safe options', bare([once, always, deny]), { itemLabel: () => ZH[1] }, 1],
     ['no labelText, broad option', bare([once, BROAD, deny]), { itemLabel: () => ZH[1] }, 0],
+    ['no text and no labelText, broad option', [...bare([once]), BROAD, deny], { primaryText: '' }, 0],
     ['same text as a broad option', [once, { ...BROAD, labelText: once.labelText }, deny], {}, 0],
   ];
   for (const [name, options, spec, clicks] of cases) {
@@ -368,7 +385,7 @@ test('a pending-list entry or component options that disagree: no menu, and once
   ];
   for (const [name, setup, clicks] of cases) {
     const result = await run([upload('a'), upload('b')], setup);
-    assert.equal(result.state, 'anomalous', name);
+    assert.equal(result.row.el.getAttribute('data-maa-read-error'), 'inconsistent options', name);
     assert.deepEqual([result.clicks.once, result.clicks.items, result.row.opened], [clicks, [0], 0], name);
   }
 });
@@ -389,6 +406,10 @@ test('a row swapped to another approval, or an item to another option, while the
     assert.equal(swapped.row.opened, 1);
   }
 
+  // The deny button moves to another approval: the row is no longer read clean, though the item still maps
+  const turned = await run([upload('a'), upload('b')], { prepare: ({ rows: [row] }) => { row.onOpen = () => { row.denyFiber.key = 'b-compact-deny-0-deny'; }; } });
+  assert.deepEqual([turned.state, turned.clicks], ['anomalous', { once: 0, items: [0], deny: 0 }]);
+
   // The item is confirmed when found, then the data under it changes before the re-check
   const appr = upload('a');
   const changed = await run([appr, upload('b')], {
@@ -405,11 +426,22 @@ test('a row swapped to another approval, or an item to another option, while the
   assert.deepEqual(changed.clicks, { once: 0, items: [0], deny: 0 });
 });
 
-test('a stale allow button and a row with two primary buttons are anomalous and not clicked', async () => {
+test('an allow button that is stale, keyed to another approval or far below its own, or one of two, is not clicked', async () => {
+  const foreign = await run([upload('a'), upload('b')], { prepare: ({ rows: [row] }) => { row.primaryFiber.key = 'b-compact-allow-0-allow_once'; } });
+  assert.deepEqual([foreign.state, foreign.clicks.once, foreign.row.opened], ['anomalous', 0, 0]);
+  const far = await run([upload('a'), upload('b')], { specs: [{ allowDepth: 14 }] });
+  assert.deepEqual([far.state, far.clicks.once, far.row.opened], ['anomalous', 0, 0]);
+  const none = await run([upload('a')], { specs: [{ missing: ['allow'] }], card: { single: true } });
+  assert.deepEqual([none.state, unreadable(none.env).count], ['anomalous', 1]);
   const stale = await run([upload('a'), upload('b')], { prepare: ({ rows: [row] }) => { row.primary.__reactFiber$test = { memoizedProps: {}, return: row.primaryFiber }; } });
   assert.deepEqual([stale.state, stale.clicks.once, stale.row.opened], ['anomalous', 0, 0]);
   const two = await run([upload('a'), upload('b')], { prepare: ({ rows: [row] }) => row.deny.setAttribute('data-hatch-approval-primary-action', 'true') });
   assert.deepEqual([two.state, two.clicks.once, two.clicks.deny], ['anomalous', 0, 0]);
+});
+
+test('a deny button keyed with an allow kind is not marked, so never taken for the once button', async () => {
+  const result = await run([upload('a'), upload('b')], { specs: [{ denyKey: 'a-compact-deny-0-allow_once', primaryText: ZH[1] }] });
+  assert.deepEqual([result.state, kindOf(result.row.deny), result.clicks], ['anomalous', null, { once: 0, items: [0], deny: 0 }]);
 });
 
 test('a row mixing cta and compact keys is anomalous', async () => {
@@ -459,4 +491,157 @@ test('a compact row without decision options is still reported and keeps the tex
   assert.equal(result.state, null);
   assert.equal(result.clicks.once, 1);
   assert.equal(unreadable(result.env).groups[0].reason, 'no decision options');
+});
+
+test('a combined card with one approval left: its row is clicked exactly once and the menu opens once', async () => {
+  // Long enough for the rescans a refused click would schedule
+  const wait = () => sleep(900);
+  for (const [sync, clicks, opened] of [[EVERYTHING, { once: 0, items: [1], deny: 0 }, 1], [PREFER_ONCE, { once: 1, items: [0], deny: 0 }, 0]]) {
+    const result = await run([upload('a')], { sync, wait });
+    assert.equal(result.state, 'clean');
+    assert.deepEqual(result.clicks, clicks);
+    assert.equal(result.row.opened, opened);
+    never(result);
+  }
+});
+
+test('marking a combined card, even when the read fails, leaves the marks of its rows and their open menu alone', async () => {
+  const { card, row, all } = await run([upload('a')], { sync: {} });
+  row.setOpen(true);
+  markItem(row.el, undefined, () => null);
+  const marks = () => [row.primary, row.deny, row.items[0]].map(kindOf);
+  assert.deepEqual(marks(), ['allow_once', 'deny', 'allow_always']);
+  markItem(card, undefined, () => null);
+  assert.deepEqual(marks(), ['allow_once', 'deny', 'allow_always']);
+  assert.deepEqual(all.map(kindOf), [null, null, null]);
+  all[0].matches = sel => { if (sel.includes('haspopup')) throw new Error('boom'); return matches(all[0], sel); };
+  const { warn } = console;
+  console.warn = () => {};
+  try { markItem(card, undefined, () => null); } finally { console.warn = warn; }
+  assert.equal(card.getAttribute('data-maa-read-error'), 'option read failed');
+  assert.deepEqual(marks(), ['allow_once', 'deny', 'allow_always']);
+});
+
+test('a card read as one approval leaves a row of another approval and its open menu alone', () => {
+  const doc = makeDocument();
+  const approvals = [upload('a'), upload('b')];
+  const { card, rows: [, row] } = combinedCard(doc, approvals, [], { single: true });
+  globalThis.document = doc;
+  row.setOpen(true);
+  markItem(row.el, undefined, () => null);
+  markItem(card, undefined, () => null);
+  assert.equal(card.getAttribute('data-maa-state'), 'clean');
+  assert.deepEqual([row.primary, row.deny, row.items[0]].map(kindOf), ['allow_once', 'deny', 'allow_always']);
+});
+
+test('a row with a button of its own under the card\'s list is still read as a row', async () => {
+  const addToggle = ({ rows: [row], all }) => {
+    const toggle = row.el.append(new El('button', {}, [], 'Details'));
+    toggle.__reactFiber$test = all[2].__reactFiber$test;
+  };
+  const result = await run([upload('a')], { prepare: addToggle });
+  assert.deepEqual([result.state, result.clicks], ['clean', { once: 0, items: [1], deny: 0 }]);
+});
+
+const ALL_EN = ['Allow all once', 'Always allow all', 'Deny all'];
+const dropFibers = ({ card }) => { for (const el of [card, ...card.descendants()]) delete el.__reactFiber$test; };
+
+test('a card-level button is never clicked, whatever the number of approvals or how much of the card could be read', async () => {
+  const [once, , deny] = uploadOptions(ZH);
+  const site = 'Access example.com? This task needs the website.';
+  const cases = {
+    'one approval, no allow button yet': [[upload('a')], { specs: [{ missing: ['allow'] }] }],
+    'one approval, row not drawn': [[upload('a')], { card: { rowsDrawn: false } }],
+    'one approval, row not drawn, broad always': [[upload('a', [once, BROAD, deny])], { card: { rowsDrawn: false } }],
+    'no React data, no rows': [[upload('a'), upload('b')], { card: { rowsDrawn: false, text: site }, prepare: dropFibers }],
+    'no React data, one primary, row without allow button': [[upload('a')], { specs: [{ missing: ['allow'] }], card: { text: site, allTexts: ['Allow all once'] }, prepare: dropFibers }],
+    'one approval, only a row that is not usable': [[upload('a')], { specs: [{ missing: ['allow'] }], card: { allTexts: ['Always allow all'] }, prepare: ({ all }) => { delete all[0].__reactFiber$test; } }],
+  };
+  for (const [name, [approvals, setup]] of Object.entries(cases)) {
+    for (const sync of [EVERYTHING, PREFER_ONCE]) {
+      const result = await run(approvals, { ...setup, sync, card: { allTexts: ALL_EN, ...setup.card } });
+      assert.deepEqual(result.all.map(b => b.clicks), result.all.map(() => 0), name);
+      assert.deepEqual([result.clicks.deny, result.row.opened], [0, 0], name);
+      assert.equal(result.env.pending().length, 1, name);
+    }
+  }
+});
+
+test('a card found to be a combined one only right before the click is not clicked', async () => {
+  // One allow button and no rows: until bridge.js reads it, nothing on the page tells it from a single card
+  for (const approvals of [[upload('a')], [upload('a'), upload('b')]]) {
+    const result = await run(approvals, { premark: false, card: { rowsDrawn: false, allTexts: ['Allow all once', 'Deny all'] } });
+    assert.equal(result.card.getAttribute('data-maa-layout'), 'batch');
+    assert.deepEqual(result.all.map(b => b.clicks), [0, 0]);
+  }
+});
+
+test('a single card is never taken for a combined one: read from data under a list, or by text when it cannot be read', async () => {
+  const read = await run([upload('a')], { card: { single: true } });
+  assert.equal(read.card.getAttribute('data-maa-layout'), 'compact');
+  assert.deepEqual(read.clicks, { once: 0, items: [1], deny: 0 });
+  const addAlways = card => {
+    dropFibers(card);
+    card.card.append(new El('div', { role: 'button', 'aria-expanded': 'false' }, [], 'Details'));
+    card.rows[0].el.append(new El('button', {}, [], 'Always allow this site'));
+  };
+  const unread = await run([upload('a')], { card: { single: true, text: 'Access example.com? This task needs the website.' }, prepare: addAlways });
+  assert.equal(unread.row.el.children.at(-1).clicks, 1);
+  // The panel keeps its text rules, with or without muse's single-card attribute
+  const panel = await run([upload('a')], {
+    card: { single: true, surface: 'panel' },
+    prepare: card => { card.card.removeAttribute('data-hatch-single-approval'); card.rows[0].el.append(new El('button', {}, [], 'Always allow this site')); },
+  });
+  assert.equal(panel.row.el.children.at(-1).clicks, 1);
+});
+
+test('a row whose deny button is not drawn yet is an inconsistent read: a confirmed once at most', async () => {
+  const [once, always, deny] = uploadOptions(ZH);
+  const cases = [
+    ['broad always in the menu', [once, BROAD, deny], {}, 1],
+    ['safe always in the menu', [once, always, deny], {}, 1],
+    ['broad allow button', [BROAD, deny], {}, 0],
+    ['allow button text not confirmed', [once, always, deny], { primaryText: '允許' }, 0],
+  ];
+  for (const [name, options, spec, clicks] of cases) {
+    const result = await run([upload('a', options), upload('b')], { specs: [{ ...spec, missing: ['deny'] }] });
+    assert.equal(result.state, 'anomalous', name);
+    assert.deepEqual([result.clicks.once, result.clicks.items.some(Boolean), result.row.opened], [clicks, false, 0], name);
+    assert.equal(unreadable(result.env).groups[0].reason, 'inconsistent options', name);
+  }
+});
+
+test('with the pending list as the only data a row is not clean: once, never the menu', async () => {
+  const appr = upload('a');
+  appr.serverPresentation = { ...appr.serverPresentation, decisionOptions: null };
+  const result = await run([appr, upload('b')], { specs: [{ componentOptions: null, items: uploadOptions(ZH).slice(1, 2) }], pending: [upload('a')] });
+  assert.equal(result.state, 'anomalous');
+  assert.deepEqual([result.clicks, result.row.opened], [{ once: 1, items: [0], deny: 0 }, 0]);
+});
+
+test('a button that sits under another approval is not marked', async () => {
+  for (const [button, fiber, clicks] of [['primary', 'primaryFiber', 0], ['deny', 'denyFiber', 1]]) {
+    const move = ({ rows: [row] }) => { row[fiber].return.memoizedProps = { approval: upload('b') }; };
+    const result = await run([upload('a'), upload('b')], { prepare: move });
+    assert.equal(result.state, 'anomalous', button);
+    assert.equal(kindOf(result.row[button]), null, button);
+    assert.deepEqual([result.clicks.once, result.row.opened], [clicks, 0], button);
+  }
+});
+
+test('sources whose first allow option differs under the same text: the allow button is not clicked', async () => {
+  const [once, always, deny] = uploadOptions(ZH);
+  const wide = opt('allow_once', 'allow_all_web_access_for_this_task', once.labelText);
+  for (const setup of [{ pending: [upload('a', [wide, always, deny])] }, { specs: [{ componentOptions: [wide, always, deny] }] }]) {
+    const result = await run([upload('a'), upload('b')], setup);
+    assert.deepEqual([result.state, kindOf(result.row.primary), result.clicks.once], ['anomalous', null, 0]);
+  }
+});
+
+test('a disabled menu item is skipped for the once button, by its data or on the page', async () => {
+  const onPage = ({ rows: [row] }) => row.items[0].setAttribute('aria-disabled', 'true');
+  for (const setup of [{ specs: [{ itemDisabled: true }] }, { prepare: onPage }]) {
+    const result = await run([upload('a'), upload('b')], setup);
+    assert.deepEqual([result.clicks, result.row.opened, result.row.list], [{ once: 1, items: [0], deny: 0 }, 1, null]);
+  }
 });
