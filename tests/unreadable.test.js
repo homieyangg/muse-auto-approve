@@ -86,19 +86,20 @@ class El {
   dispatchEvent(e) { e.target = this; return true; }
 }
 
-function makeContentEnv({ lang = 'en', sync = {}, startNow = 100000 } = {}) {
+function makeContentEnv({ lang = 'en', sync = {}, allowOnce = [], startNow = 100000 } = {}) {
   let now = startNow;
   const html = new El('html', lang ? { lang } : {});
   const body = html.append(new El('body'));
   html.isRoot = true;
   const doc = {
+    addEventListener(type, listener) { this[type] = listener; },
     documentElement: html,
     body,
     querySelectorAll: sel => html.querySelectorAll(sel),
     querySelector: sel => html.querySelector(sel),
     getElementById: id => html.descendants().find(e => e.getAttribute('id') === id) || null,
   };
-  const store = { sync: { ...AAM.SETTINGS_DEFAULTS, ...sync }, local: { ...AAM.LOCAL_DEFAULTS } };
+  const store = { sync: { ...AAM.SETTINGS_DEFAULTS, ...sync }, local: { ...AAM.LOCAL_DEFAULTS, allowOnce } };
   const area = name => ({
     get(defaults, cb) {
       const out = defaults === null ? { ...store[name] } : { ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in store[name]).map(k => [k, store[name][k]])) };
@@ -164,7 +165,9 @@ test('unreadable debounce: flicker under 3s is not counted, persistent card is c
 
   // Stays unreadable for >= 3s -> counted
   env.scanAt(16000);
-  assert.deepEqual({ ...env.store.local.unreadable }, { count: 1, lastSeen: 16000, lang: 'ja' });
+  const { groups, ...summary } = env.store.local.unreadable;
+  assert.deepEqual(summary, { count: 1, lastSeen: 16000, lang: 'ja' });
+  assert.deepEqual({ ...groups[0] }, { count: 1, layout: 'single', type: 'website', source: 'side chat', reason: 'missing data', click: 'none observed' });
 
   // Reads clean -> cleared immediately
   card.removeAttribute('data-maa-data-path');
@@ -190,6 +193,7 @@ test('chat card without approval id counts after 3s; resolved card without butto
   assert.equal(env.store.local.unreadable.count, 0);
   env.scanAt(53000);
   assert.equal(env.store.local.unreadable.count, 1);
+  assert.equal(env.store.local.unreadable.groups[0].reason, 'no approval ID');
 });
 
 test('chat card with only an expander button is not counted', () => {
@@ -202,13 +206,39 @@ test('chat card with only an expander button is not counted', () => {
   assert.equal(env.store.local.unreadable.count, 0);
 });
 
+test('collapsed batch details keep visible decisions, but hiding the buttons resets the report timer', () => {
+  const env = makeContentEnv();
+  const card = makeCard(env.body, { withButtons: false });
+  const item = card.append(new El('div', { role: 'button', 'aria-expanded': 'false' }, [
+    new El('button', { 'data-hatch-approval-primary-action': 'true' }, [], 'Allow once'),
+    new El('button', {}, [], 'Deny'),
+  ]));
+  let visible = true;
+  for (const button of item.querySelectorAll('button')) button.checkVisibility = options => visible || !options.checkVisibilityCSS;
+  env.scanAt(10000);
+  env.scanAt(13000);
+  assert.equal(env.store.local.unreadable.count, 1);
+  visible = false;
+  env.scanAt(13100);
+  assert.equal(env.store.local.unreadable.count, 0);
+  env.scanAt(17000);
+  assert.equal(env.store.local.unreadable.count, 0);
+  visible = true;
+  env.scanAt(18000);
+  env.scanAt(20999);
+  assert.equal(env.store.local.unreadable.count, 0);
+  env.scanAt(21000);
+  assert.equal(env.store.local.unreadable.count, 1);
+});
+
 test('a page lang that is not a language code is stored as empty', () => {
   const env = makeContentEnv({ lang: 'https://private.corp.example/secret', startNow: 10000 });
   makeCard(env.body, { dataPath: 'missing' });
 
   env.scanAt(10000);
   env.scanAt(13000);
-  assert.deepEqual({ ...env.store.local.unreadable }, { count: 1, lastSeen: 13000, lang: '' });
+  assert.equal(env.store.local.unreadable.lang, '');
+  assert.equal(env.store.local.unreadable.lastSeen, 13000);
 });
 
 test('panel surface cards are never counted as unreadable', () => {
@@ -230,11 +260,12 @@ test('stored unreadable summary contains no card text, titles, chat names or URL
 
   env.scanAt(10000);
   env.scanAt(14000);
-  assert.deepEqual(Object.keys(env.store.local.unreadable).sort(), ['count', 'lang', 'lastSeen']);
+  assert.deepEqual(Object.keys(env.store.local.unreadable).sort(), ['count', 'groups', 'lang', 'lastSeen']);
   const serialized = JSON.stringify(env.store.local.unreadable);
   assert.ok(!serialized.includes('private.corp.example'));
   assert.ok(!serialized.includes('Payroll'));
   assert.ok(!serialized.includes('secret'));
+  assert.ok(!serialized.includes('appr-1'));
 });
 
 // Minimal fake DOM for popup.js focusing on renderHome() and the unreadable notice
@@ -311,6 +342,152 @@ function makePopupEnv({ local = {}, uiLang = 'en-US', now = 1_000_000 } = {}) {
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('the issue groups only unreadable items, with their own type, source and reason', async () => {
+  const env = makeContentEnv({ lang: 'pt-BR' });
+  const card = makeCard(env.body, { withButtons: false, text: 'Private title' });
+  const item = (id, policy, source) => card.append(new El('div', {
+    role: 'button', 'aria-expanded': 'true', 'data-maa-approval-id': id,
+    'data-maa-policy': policy, 'data-maa-report-source': source,
+    'data-maa-data-path': 'missing', 'data-maa-read-error': 'no decision options',
+  }, [new El('button', { 'data-hatch-approval-primary-action': 'true' }, [], 'Permitir')]));
+  item('private-1', AAM.UPLOAD_POLICY, 'scheduled task');
+  item('private-2', AAM.UPLOAD_POLICY, 'scheduled task');
+  const action = item('private-3', 'connector.private.send', 'chat thread');
+  action.setAttribute('data-maa-read-error', 'inconsistent options');
+  item('private-4', 'connector.private.buy', '').setAttribute('data-maa-purchase', '1');
+  item('private-5', 'tool.web_fetch', '').removeAttribute('data-maa-data-path');
+  env.scanAt(10000);
+  env.scanAt(13000);
+  const { unreadable } = env.store.local;
+  assert.equal(unreadable.count, 4);
+  assert.equal(unreadable.groups.length, 3);
+  assert.doesNotMatch(JSON.stringify(unreadable), /private|connector\.|tool\./i);
+  const popup = makePopupEnv({ local: { unreadable }, now: 13100 });
+  await flush();
+  assert.equal(popup.openedUrls.length, 0);
+  popup.getEl('#unreadable-report').trigger('click');
+  const body = new URL(popup.openedUrls[0]).searchParams.get('body');
+  assert.ok(body.includes('Muse UI language: pt-BR'));
+  assert.ok(body.includes('| 2 | batch item | upload | scheduled task | no decision options | none observed |'));
+  assert.ok(body.includes('| 1 | batch item | connector action | chat thread | inconsistent options | none observed |'));
+  assert.ok(body.includes('| 1 | batch item | purchase | unknown |'));
+  assert.doesNotMatch(body, /private|connector\.|tool\./i);
+});
+
+test('batch source falls back to the shared caption without picking up sibling text', () => {
+  const env = makeContentEnv();
+  const card = makeCard(env.body, { withButtons: false, text: '此任務來自私人聊天室。' });
+  for (const text of ['This is for the scheduled task Secret.', 'Unknown']) {
+    card.append(new El('div', { role: 'button', 'aria-expanded': 'true' }, [
+      new El('p', {}, [], text),
+      new El('button', { 'data-hatch-approval-primary-action': 'true' }, [], 'Allow once'),
+    ]));
+  }
+  env.scanAt(10000);
+  env.scanAt(13000);
+  const sources = () => Array.from(env.store.local.unreadable.groups, g => g.source);
+  assert.deepEqual(sources(), ['scheduled task', 'side chat']);
+  card.querySelector('p').remove();
+  env.scanAt(13100);
+  assert.deepEqual(sources(), ['scheduled task', 'unknown']);
+});
+
+test('the report bounds the issue URL and preserves the total for omitted groups', async () => {
+  const env = makeContentEnv();
+  for (const title of ['Access example.com?', 'Buy this?', 'Upload a file?', 'Unrecognized?']) {
+    for (const source of ['', ' This task is from Private.', ' This is for the scheduled task Secret.']) {
+      makeCard(env.body, { id: '', text: title + source });
+    }
+  }
+  env.scanAt(10000);
+  env.scanAt(13000);
+  const { unreadable } = env.store.local;
+  assert.equal(unreadable.count, 12);
+  assert.equal(unreadable.groups.length, AAM.REPORT_GROUP_LIMIT);
+  const popup = makePopupEnv({ local: { unreadable }, now: 13100 });
+  await flush();
+  const url = popup.getEl('#unreadable-report').href;
+  const body = new URL(url).searchParams.get('body');
+  assert.ok(url.length < 2000);
+  assert.ok(body.includes('Unreadable chat cards: 12'));
+  assert.ok(body.includes('Other unreadable cards: 4'));
+});
+
+test('missing IDs can use visible text without guessing a main chat or a generic action', () => {
+  const env = makeContentEnv();
+  for (const text of ['Upload this file? This is for the scheduled task Secret.', '要結帳嗎？此任務來自私人聊天室。', 'Lanjutkan?']) {
+    makeCard(env.body, { id: '', text });
+  }
+  env.scanAt(10000);
+  env.scanAt(13000);
+  assert.deepEqual(Array.from(env.store.local.unreadable.groups, g => [g.type, g.source]), [
+    ['upload', 'scheduled task'], ['purchase', 'side chat'], ['unknown', 'unknown'],
+  ]);
+});
+
+test('a successful extension click is distinct from a popup request and a refused attempt', async () => {
+  for (const [expected, allowOnce] of [['auto once', []], ['auto always', []], ['popup request', ['secret-bank.example.com|Private Chat']], ['none observed', []]]) {
+    const env = makeContentEnv({ sync: { mode: 'all' }, allowOnce });
+    const card = makeCard(env.body, { dataPath: 'missing' });
+    const button = card.querySelector('button');
+    if (expected === 'auto always') button.text = 'Always allow';
+    if (expected === 'none observed') card.contains = () => false;
+    let clicks = 0;
+    button.click = () => { clicks++; };
+    env.scanAt(10000);
+    await flush();
+    env.scanAt(13000);
+    await flush();
+    assert.equal(clicks, expected === 'none observed' ? 0 : 1, expected);
+    assert.equal(env.store.local.unreadable.groups[0].click, expected);
+  }
+});
+
+test('only trusted manual decisions refresh a report and reused nodes lose their click history', () => {
+  const env = makeContentEnv();
+  const card = makeCard(env.body, { dataPath: 'missing' });
+  const [allow, deny] = card.querySelectorAll('button');
+  env.scanAt(10000);
+  env.scanAt(13000);
+  env.doc.click({ isTrusted: false, target: allow });
+  env.scanAt(13100);
+  assert.equal(env.store.local.unreadable.lastSeen, 13000);
+  env.doc.click({ isTrusted: true, target: allow });
+  env.scanAt(13200);
+  assert.equal(env.store.local.unreadable.groups[0].click, 'manual allow');
+  env.doc.click({ isTrusted: true, target: deny });
+  env.scanAt(13300);
+  assert.equal(env.store.local.unreadable.groups[0].click, 'manual deny');
+  card.setAttribute('data-maa-approval-id', 'next');
+  env.scanAt(13400);
+  assert.equal(env.store.local.unreadable.count, 0);
+  env.scanAt(16400);
+  assert.equal(env.store.local.unreadable.groups[0].click, 'none observed');
+  card.setAttribute('data-maa-policy', AAM.UPLOAD_POLICY);
+  env.scanAt(16500);
+  assert.equal(env.store.local.unreadable.groups[0].type, 'upload');
+});
+
+test('untrusted page and storage values never get copied into the public report', async () => {
+  const env = makeContentEnv();
+  const card = makeCard(env.body, { dataPath: 'missing', text: '???' });
+  const secret = 'private.example/secret\n@private';
+  for (const name of ['data-maa-policy', 'data-maa-report-source', 'data-maa-report-payload', 'data-maa-read-error']) {
+    card.setAttribute(name, secret);
+  }
+  env.scanAt(10000);
+  env.scanAt(13000);
+  const { unreadable } = env.store.local;
+  assert.doesNotMatch(JSON.stringify(unreadable), /private/);
+  unreadable.lang = secret;
+  unreadable.groups = [{ layout: secret, type: secret, source: secret, reason: secret, click: secret, count: 1 }, { count: secret }];
+  const popup = makePopupEnv({ local: { unreadable }, now: 13100 });
+  await flush();
+  const body = new URL(popup.getEl('#unreadable-report').href).searchParams.get('body');
+  assert.doesNotMatch(body, /private/);
+  assert.ok(body.includes('| 1 | unknown | unknown | unknown | unknown | unknown |'));
+});
 
 test('popup shows and hides unreadable notice by count and recency', async () => {
   const now = 1_000_000;

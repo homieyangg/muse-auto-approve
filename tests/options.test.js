@@ -489,6 +489,35 @@ function fakeEl(fiber, { buttons = [], surface = 'chat' } = {}) {
   };
 }
 
+test('unreadable reports get categories only, cleared when the same card reads clean', () => {
+  const id = 'appr-test-report';
+  const appr = approval(id, null);
+  appr.scope = { threadId: 'private-thread', scheduleId: 'private-schedule' };
+  const { hosts, row } = cardTree(appr, keysFor(id, [ONCE, DENY]));
+  const buttons = hosts.map(host => fakeEl(host));
+  const el = fakeEl(row, { buttons });
+  const mark = () => markItem(el, undefined, () => null);
+  mark();
+  assert.equal(el.attrs['data-maa-read-error'], 'no decision options');
+  assert.equal(el.attrs['data-maa-report-source'], 'scheduled task');
+  assert.equal(el.attrs['data-maa-report-payload'], 'connector');
+  assert.doesNotMatch(JSON.stringify(el.attrs), /private/);
+  appr.scope.scheduleId = null;
+  appr.serverPresentation.payloadType = 'private-type';
+  appr.serverPresentation.decisionOptions = [DENY, DENY];
+  mark();
+  assert.equal(el.attrs['data-maa-read-error'], 'inconsistent options');
+  assert.equal(el.attrs['data-maa-report-source'], 'chat thread');
+  assert.equal(el.attrs['data-maa-report-payload'], undefined);
+  appr.serverPresentation.decisionOptions = [ONCE, DENY];
+  mark();
+  assert.equal(el.attrs['data-maa-state'], 'clean');
+  assert.equal(el.attrs['data-maa-read-error'], undefined);
+  assert.equal(el.attrs['data-maa-report-source'], undefined);
+  assert.equal(el.attrs['data-maa-report-payload'], undefined);
+  assert.equal(read(id, [ONCE, DENY], [null, null]).error, 'no button keys');
+});
+
 test('an option read that throws leaves the card anomalous, never on main\'s text rules', () => {
   const options = [ONCE, SCOPED, DENY];
   const appr = approval('appr-test-69', options);
@@ -505,6 +534,7 @@ test('an option read that throws leaves the card anomalous, never on main\'s tex
   assert.equal(el.attrs['data-maa-approval-id'], 'appr-test-69');
   assert.equal(el.attrs['data-maa-state'], 'anomalous');
   assert.equal(el.attrs['data-maa-data-path'], 'missing');
+  assert.equal(el.attrs['data-maa-read-error'], 'option read failed');
   for (const b of buttons) assert.equal(b.attrs['data-maa-option-kind'], undefined);
   // The same card read without the fault is clean
   for (const b of buttons) b.matches = () => false;

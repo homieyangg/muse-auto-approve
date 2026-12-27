@@ -205,6 +205,23 @@ const SAFE_BUTTONS = [
 ];
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('a hidden chat card with client rects is neither clicked nor listed until visible', async () => {
+  makeDocument();
+  fakeBridge();
+  const { card, buttons } = accessCard(SAFE_BUTTONS, { options: SAFE_OPTIONS });
+  let visible = false;
+  for (const el of [card, ...buttons]) el.checkVisibility = () => visible;
+  const { ctx, pending } = loadContent({ mode: 'all' });
+  ctx.scan();
+  await tick();
+  assert.deepEqual(pending(), []);
+  assert.deepEqual(buttons.map(b => b.clicks), [0, 0, 0]);
+  visible = true;
+  ctx.scan();
+  await tick();
+  assert.deepEqual(buttons.map(b => b.clicks), [0, 1, 0]);
+});
+
 test('a trusted card clicks the single-site always button picked by data', async () => {
   makeDocument();
   fakeBridge();
@@ -307,6 +324,30 @@ function panelCard({ itemText = 'Always allow this site', primaryText = 'Allow o
   return { card, primary, deny, item };
 }
 const menuWait = () => new Promise(resolve => setTimeout(resolve, 300));
+
+test('a card hidden while its menu opens cannot approve via a portal or the fallback button', async () => {
+  for (const itemText of ['Always allow this site', 'Other']) {
+    makeDocument();
+    fakeBridge();
+    const { card, primary, item } = panelCard({ itemText });
+    const { ctx } = loadContent({ mode: 'all' });
+    ctx.scan();
+    for (const b of card.querySelectorAll('button')) b.checkVisibility = () => false;
+    await menuWait();
+    assert.deepEqual([primary.clicks, item.clicks], [0, 0], itemText);
+  }
+});
+
+test('an always item still fading in is clicked, as in a background tab where the menu animation may not run', async () => {
+  makeDocument();
+  fakeBridge();
+  const { primary, item } = panelCard();
+  item.checkVisibility = options => !options.checkOpacity;
+  const { ctx } = loadContent({ mode: 'all' });
+  ctx.scan();
+  await menuWait();
+  assert.deepEqual([primary.clicks, item.clicks], [0, 1]);
+});
 
 // Codex re-review 2, P2: without data the refused menu stays main's
 test('without data, a menu item that disappears before the click leaves the card unclicked, as on main', async () => {
