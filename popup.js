@@ -20,6 +20,9 @@ let local = { ...AAM.LOCAL_DEFAULTS };
 let pendingByTab = {};
 let newsExpanded = false;
 const resolved = new Set();
+// Scopes picked in the waiting list, kept because every storage change draws the list again. Also kept by approval id: a
+// card's key changes once its chat is known
+const pickedScopes = new Map();
 
 async function loadState() {
   const [s, l, session] = await Promise.all([
@@ -156,6 +159,16 @@ function scopeOptions(item) {
   return scopes;
 }
 
+const pickKeys = item => [item.key, AAM.onceEntry(item.onceId, item.key)];
+
+// The scope the user picked, else the first one. A picked scope that is no longer offered becomes "Just this once",
+// the narrowest, and not the first one, which is wider
+function selectedScope(item, scopes) {
+  const picked = pickKeys(item).map(k => pickedScopes.get(k)).find(Boolean);
+  if (!picked) return scopes[0];
+  return scopes.includes(picked) ? picked : 'once';
+}
+
 function scopeRadio(name, scope, checked) {
   const wrap = document.createElement('label');
   wrap.className = 'check';
@@ -176,8 +189,11 @@ function pendingCard(item) {
   const note = node.querySelector('.req-reason');
   note.hidden = !reason;
   note.textContent = reason ? t(reason) : '';
-  const radios = scopeOptions(item).map((scope, i) => scopeRadio(`scope-${item.key}`, scope, i === 0));
-  node.querySelector('.scopes').append(...radios);
+  const scopes = scopeOptions(item);
+  const selected = selectedScope(item, scopes);
+  const scopeList = node.querySelector('.scopes');
+  scopeList.append(...scopes.map(scope => scopeRadio(`scope-${item.key}`, scope, scope === selected)));
+  scopeList.addEventListener('change', e => pickKeys(item).forEach(k => pickedScopes.set(k, e.target.value)));
   node.querySelector('[data-act=allow]').addEventListener('click', () => {
     allowPending(item, node.querySelector('input[type=radio]:checked').value);
   });
