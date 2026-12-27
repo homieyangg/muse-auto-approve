@@ -17,15 +17,22 @@
   const CHAT_CARD_SELECTOR = `${CARD_SELECTOR}[data-hatch-approval-surface="chat"]`;
   const BACKGROUND_SELECTOR = '[data-hatch-background-approval-surface="true"]';
   const MENU_SELECTOR = '[aria-haspopup="menu"]';
+  const PRIMARY_SELECTOR = '[data-hatch-approval-primary-action="true"]';
   // The decision key seen on the chat layout's button components a few fibers above each <button>:
   // `<approvalId>-cta-<index>-<kind>`. Searched upward, never at a fixed depth
   const DECISION_KEY_RE = /^(.+)-cta-(\d+)-([a-z_]+)$/;
-  const DECISION_KEY_HINT = /-cta-/;
+  // The compact layout (rows of a combined card): deny buttons and the items of the allow menu carry
+  // `<approvalId>-compact-<deny|allow>-<index>-<kind>`, the allow button has no key
+  const COMPACT_KEY_RE = /^(.+)-compact-(allow|deny)-(\d+)-([a-z_]+)$/;
+  const COMPACT_KEY_HINT = /-compact-(?:allow|deny)-/;
+  const DECISION_KEY_HINT = /-cta-|-compact-(?:allow|deny)-/;
   const KEY_UP = 24;
-  const OPTION_ATTRS = { kind: 'data-maa-option-kind', labelKind: 'data-maa-label-kind', scope: 'data-maa-scope' };
+  const OPTION_ATTRS = { kind: 'data-maa-option-kind', labelKind: 'data-maa-label-kind', scope: 'data-maa-scope', maybe: 'data-maa-option-maybe' };
   const DATA_PATH_ATTR = 'data-maa-data-path';
   const STATE_ATTR = 'data-maa-state';
   const READ_ERROR_ATTR = 'data-maa-read-error';
+  // 'compact' for a card or row read in the compact layout, 'batch' for a chat card holding several approvals
+  const LAYOUT_ATTR = 'data-maa-layout';
   let timer = null;
   let queryClient = null;
 
@@ -124,7 +131,7 @@
     return PURCHASE_RE.test(String(p.payloadType ?? '')) || p.paymentProvider != null || p.purchasePreapproval != null;
   }
 
-  // undefined: the fiber is not current; null: no cta key below the approval component within KEY_UP fibers
+  // undefined: the fiber is not current; null: no decision key below the approval component within KEY_UP fibers
   function decisionKeyOf(start, walk) {
     let f = currentOf(start, walk);
     if (!f) return undefined;
@@ -153,14 +160,91 @@
   // A source with no decisionOptions field has no data and is skipped; [] or different options is a veto
   const hasData = approval => Array.isArray(approval?.serverPresentation?.decisionOptions);
 
+  // The nearest current fiber from start upward that test accepts, or null
+  function findUp(start, walk, test) {
+    let f = currentOf(start, walk);
+    for (let i = 0; f && i < KEY_UP; i++) {
+      if (test(f)) return f;
+      f = f.return ? currentOf(f.return, walk) : null;
+    }
+    return null;
+  }
+
+  const plainText = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
+  const isDeny = option => option.kind === 'deny' || option.kind === 'deny_always';
+  const allowOptions = list => list.filter(o => !isDeny(o));
+
+  // The mark of a compact deny button, or null unless its key names a deny option every source lists
+  function compactDenyMark(id, key, lists) {
+    const m = key?.match(COMPACT_KEY_RE);
+    if (!m || m[1] !== id || m[2] !== 'deny') return null;
+    const found = lists.map(list => list.find(o => isDeny(o) && o.kind === m[4]));
+    return found.every(Boolean) && sameMarks(found.map(markOf)) ? markOf(found[0]) : null;
+  }
+
+  // The mark of the keyless allow button: the first allow option, confirmed when that option alone has the button's text. A
+  // text no option has (labelText missing, say) leaves it open which option the button is: maybe then lists all it could
+  // be, and content.js clicks it only if none of them is off limits. null when the sources disagree or the text is another
+  // option's
+  function compactPrimaryMark({ fiber, text }, lists, walk) {
+    const owner = findUp(fiber, walk, approvalsInProps)?.memoizedProps;
+    const labelled = findUp(fiber, walk, f => approvalsInProps(f) || typeof f.memoizedProps?.label === 'string')?.memoizedProps;
+    const shown = plainText(labelled?.label) || plainText(text);
+    const all = Array.isArray(owner?.decisionOptions) ? [...lists, owner.decisionOptions] : lists;
+    const firsts = all.map(list => allowOptions(list)[0]);
+    if (!firsts.every(Boolean) || !sameMarks(firsts.map(markOf))) return null;
+    const named = all.map(list => list.filter(o => shown && plainText(o.labelText) === shown));
+    if (named.some((options, i) => options.length && !options.includes(firsts[i]))) return null;
+    const mark = markOf(firsts[0]);
+    if (named.every(options => options.length === 1)) return mark;
+    return { ...mark, maybe: JSON.stringify(all.flatMap(allowOptions).map(markOf)) };
+  }
+
+  // optionMarks for the compact layout, with the same states. Its always option sits in a menu outside the card, so the
+  // sources must agree on the whole list, not only on the buttons. rest: on a clean read, the options the menu's items index
+  function compactMarks(id, buttons, reads, sources, anomalous, walk) {
+    const lists = sources.map(a => a.serverPresentation.decisionOptions);
+    const onePrimary = buttons.filter(b => b.primary).length === 1;
+    if (!onePrimary || !sameMarks(lists.map(list => list.map(o => [markOf(o), plainText(o.labelText)])))) anomalous = true;
+    const marks = reads.map(({ key, own }, i) => {
+      const { primary } = buttons[i];
+      const mine = !!own && own.every(a => a.approvalId === id);
+      if (mine && key === null && !primary) return null;
+      let mark = null;
+      if (mine && own.length === 1 && !primary) mark = compactDenyMark(id, key, lists);
+      else if (mine && own.length === 1 && key === null && onePrimary) mark = compactPrimaryMark(buttons[i], lists, walk);
+      if (!mark || mark.maybe) anomalous = true;
+      return mark;
+    });
+    return { state: anomalous ? 'anomalous' : 'clean', missing: anomalous, marks, layout: 'compact', rest: anomalous ? [] : allowOptions(lists[0]).slice(1) };
+  }
+
+  // Marks of the items in a compact row's open allow menu. An item is confirmed by its key (this approval, its index among
+  // rest, that option's kind) and its label; one keyed item that is not leaves the whole menu unmarked
+  function menuMarks(id, fibers, rest, walk) {
+    let doubt = false;
+    const marks = fibers.map(fiber => {
+      const f = findUp(fiber, walk, f => COMPACT_KEY_HINT.test(f.key ?? '') || approvalsInProps(f));
+      if (!f || !COMPACT_KEY_HINT.test(f.key ?? '')) return null;
+      const m = f.key.match(COMPACT_KEY_RE);
+      const option = m && m[1] === id && m[2] === 'allow' ? rest[Number(m[3])] : null;
+      const shown = plainText(f.memoizedProps?.label);
+      const named = rest.filter(o => shown && plainText(o.labelText) === shown);
+      if (option && option.kind === m[4] && named.length === 1 && named[0] === option) return f.memoizedProps.disabled ? null : markOf(option);
+      doubt = true;
+      return null;
+    });
+    return doubt ? marks.map(() => null) : marks;
+  }
+
   // Reads one approval's buttons in a single pass into { state, missing, marks }. Sources are the card's approval, every
   // button's nearest approval and the pending list's entry for the same id; only the ones with data count, and every button
   // is checked against all of them, so a veto from any source ([] or a different option) applies to the whole card.
-  // '': no source has data, or every button reads without a cta key (not the chat layout): main's text rules. 'clean': card-side
-  // data exists (the card's or a button's own approval), at least one button is keyed, and every keyed button carries this
+  // '': no source has data, or every button reads without a decision key: main's text rules. 'clean': card-side data exists (the card's or a button's own approval), at least one button is keyed, and every keyed button carries this
   // approval's key and maps to the same option in every source. 'anomalous': anything else; nothing later in the pass
-  // resets it. Every keyed button the sources agree on is marked; keyless buttons never are. content.js clicks only a
-  // confirmed once on an anomalous card
+  // resets it. Every keyed button the sources agree on is marked; keyless buttons never are, except the
+  // compact layout's allow button (compactMarks). On a card mixing both kinds of keys the compact ones do not parse, so it
+  // is anomalous. content.js clicks only a confirmed once on an anomalous card
   function optionMarks(approval, buttons, walk = newWalk(), pendingById = () => null) {
     const id = approval?.approvalId;
     const none = { state: '', missing: true, marks: buttons.map(() => null) };
@@ -173,6 +257,8 @@
     const cardSide = [...new Set([approval, ...reads.flatMap(r => r.own || [])])].filter(a => a?.approvalId === id && hasData(a));
     const sources = [...cardSide, ...(hasData(cached) ? [cached] : [])];
     if (!sources.length) return { ...none, error: 'no decision options' };
+    const hasKey = re => reads.some(r => re.test(r.key ?? ''));
+    if (hasKey(COMPACT_KEY_HINT) && !hasKey(/-cta-/)) return compactMarks(id, buttons, reads, sources, !cardSide.length, walk);
     let anomalous = !cardSide.length, keyed = 0;
     const marks = reads.map(({ key, own }) => {
       const m = typeof key === 'string' ? key.match(DECISION_KEY_RE) : null;
@@ -206,6 +292,16 @@
     return !!el.closest(CHAT_CARD_SELECTOR) && !el.closest(BACKGROUND_SELECTOR);
   }
 
+  // Marks the items of a compact row's allow menu while it is open; muse draws it outside the card
+  function markMenuItems(el, id, rest, walk) {
+    for (const trigger of el.querySelectorAll(MENU_SELECTOR)) {
+      const listId = trigger.getAttribute('aria-controls');
+      const items = [...((listId && document.getElementById(listId)?.querySelectorAll('[role="menuitem"]')) || [])];
+      const marks = menuMarks(id, items.map(fiberOf), rest, walk);
+      items.forEach((item, i) => writeOption(item, marks[i]));
+    }
+  }
+
   // Marks the decision buttons of a chat-surface card or combined-card item from the same walk as the item itself. Other
   // surfaces get no state, and a combined card holding several approvals leaves its buttons to its items
   function markOptions(el, approvals, walk, pendingById) {
@@ -214,14 +310,16 @@
     if (!onChatCard(el)) {
       result = { state: '', missing: false, marks: buttons.map(() => null) };
     } else if (approvals?.length > 1) {
-      result = { state: '', missing: approvals.some(a => !hasData(a)), marks: null };
+      result = { state: '', missing: approvals.some(a => !hasData(a)), marks: null, layout: 'batch' };
     } else if (approvals?.length === 1) {
-      result = optionMarks(approvals[0], buttons.map(b => ({ fiber: fiberOf(b) })), walk, pendingById);
+      result = optionMarks(approvals[0], buttons.map(b => ({ fiber: fiberOf(b), text: b.textContent, primary: b.matches(PRIMARY_SELECTOR) })), walk, pendingById);
     } else {
       // [] is a card without approval data; null is a non-current walk, unless the node has no React fiber at all
       result = { state: '', missing: !!approvals || !fiberOf(el), marks: buttons.map(() => null) };
     }
     if (result.marks) buttons.forEach((b, i) => writeOption(b, result.marks[i]));
+    if (result.layout === 'compact') markMenuItems(el, approvals[0].approvalId, result.rest, walk);
+    setAttr(el, LAYOUT_ATTR, result.layout);
     setAttr(el, STATE_ATTR, result.state);
     setAttr(el, DATA_PATH_ATTR, result.missing ? 'missing' : '');
     setAttr(el, READ_ERROR_ATTR, result.error || (result.state === 'anomalous' ? 'inconsistent options' : ''));

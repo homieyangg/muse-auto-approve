@@ -64,7 +64,13 @@ const AAM = (() => {
     return '';
   }
 
-  // candidates: clickable buttons in DOM order as { el, text, primary, menu, kind, labelKind, scope }.
+  // The role of a marked button. One bridge.js could not tell from other options (maybe lists them) has a role only when
+  // none of those is off limits
+  function markRole(mark) {
+    return (mark.maybe || []).every(o => optionRole(o)) ? optionRole(mark) : '';
+  }
+
+  // candidates: clickable buttons in DOM order as { el, text, primary, menu, kind, labelKind, scope, maybe }.
   // state is bridge.js's read of a chat card: 'clean' picks by the whitelist; 'anomalous' (options read, but a button belongs
   // to another approval, a key does not map, the sources disagree or a fiber can't be confirmed) picks only a confirmed once
   // button; '' means no data and main's text rules. Returns null when nothing can be clicked
@@ -73,7 +79,7 @@ const AAM = (() => {
     for (const c of candidates) {
       if (state) {
         if (c.menu || !c.kind) continue;
-        const role = optionRole(c);
+        const role = markRole(c);
         if (!always && role === 'always' && state === 'clean') always = c.el;
         else if (!once && role === 'once') once = c.el;
       } else if (!always && ALWAYS_RE.test(c.text)) always = c.el;
@@ -82,8 +88,8 @@ const AAM = (() => {
     return always || once ? { always, once, data: !!state, state } : null;
   }
 
-  // The chat copy of muse's task-wide web-access card ("always ask" network default) takes the text rules its panel copy
-  // takes, as 1.4.0 did on both. Only when bridge.js read it 'clean' as one tool.web_fetch approval, it has no menu, and every
+  // The chat copy of muse's task-wide web-access card ("always ask" network default), single or a compact row of a combined
+  // card, takes the text rules its panel copy takes, as 1.4.0 did on both. Only when bridge.js read it 'clean' as one tool.web_fetch approval, it has no menu, and every
   // button is marked: exactly one allow_once of all web access for the task, no scope, and the rest deny. buttons are the
   // card's buttons as { kind, labelKind, scope }, kind '' when unmarked
   function takesTextRules({ state, policy, menu, buttons }) {

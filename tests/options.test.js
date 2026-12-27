@@ -256,12 +256,9 @@ test('buttons without a cta key stay unmarked; no cta key at all is not the chat
   const mixed = read('appr-test-10', options, ['appr-test-10-cta-0-allow_once', null, 'appr-test-10-cta-1-deny']);
   assert.deepEqual(mixed.marks.map(m => m?.kind ?? null), ['allow_once', null, 'deny']);
   assert.equal(mixed.state, 'clean');
-  // Keyless, or keyed in a form this path does not read (the panel's compact keys): no state, main's text rules
-  for (const keys of [[null, null], ['appr-test-10-compact-deny-0-deny', null]]) {
-    const none = read('appr-test-10', options, keys);
-    assert.deepEqual([none.state, none.missing, none.marks], ['', true, [null, null]], JSON.stringify(keys));
-    assert.deepEqual(core(pick(none, ['Allow once', 'Deny'])), { always: null, once: 'button-0', data: false });
-  }
+  const none = read('appr-test-10', options, [null, null]);
+  assert.deepEqual([none.state, none.missing, none.marks], ['', true, [null, null]]);
+  assert.deepEqual(core(pick(none, ['Allow once', 'Deny'])), { always: null, once: 'button-0', data: false });
   // A stale button next to keyless ones can't be confirmed: anomalous, never text
   const appr = approval('appr-test-10', options);
   const { hosts } = cardTree(appr, [null, null]);

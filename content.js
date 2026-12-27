@@ -37,6 +37,9 @@ const HOST_ATTR = 'data-maa-host';
 const OPTION_KIND_ATTR = 'data-maa-option-kind';
 const LABEL_KIND_ATTR = 'data-maa-label-kind';
 const SCOPE_ATTR = 'data-maa-scope';
+const MAYBE_ATTR = 'data-maa-option-maybe';
+// 'compact' or 'batch', see bridge.js
+const LAYOUT_ATTR = 'data-maa-layout';
 const STATE_ATTR = 'data-maa-state';
 const DATA_PATH_ATTR = 'data-maa-data-path';
 const SEEN_LIMIT = 2000;
@@ -87,6 +90,16 @@ function isClickable(el) {
   return !el.disabled && el.getAttribute('aria-disabled') !== 'true' && isVisible(el);
 }
 
+// The option bridge.js marked on a button or menu item
+function optionOf(el) {
+  return {
+    kind: el.getAttribute(OPTION_KIND_ATTR) || '',
+    labelKind: el.getAttribute(LABEL_KIND_ATTR) || '',
+    scope: el.getAttribute(SCOPE_ATTR) || '',
+    maybe: JSON.parse(el.getAttribute(MAYBE_ATTR) || '[]'),
+  };
+}
+
 // Picks by the card state and option attributes bridge.js wrote on a marked muse card; without them by button text as on main
 function findAllowButtons(scope) {
   const candidates = [...scope.querySelectorAll(BUTTON_SELECTOR)].filter(isClickable).map(b => ({
@@ -94,9 +107,7 @@ function findAllowButtons(scope) {
     text: labelOf(b),
     primary: b.matches(PRIMARY_SELECTOR),
     menu: b.matches(MENU_SELECTOR),
-    kind: b.getAttribute(OPTION_KIND_ATTR) || '',
-    labelKind: b.getAttribute(LABEL_KIND_ATTR) || '',
-    scope: b.getAttribute(SCOPE_ATTR) || '',
+    ...optionOf(b),
   }));
   return AAM.pickAllowButtons(candidates, cardState(scope));
 }
@@ -107,15 +118,16 @@ function cardState(scope) {
   return state && !takesTextRules(scope) ? state : '';
 }
 
-// A single chat card (not a combined-card item) that AAM.takesTextRules sends down the panel copy's text rules
+// A single chat card, or a compact row of a combined one, that AAM.takesTextRules sends down the panel copy's text rules
 function takesTextRules(scope) {
-  if (!scope.matches(CHAT_CARD_SELECTOR)) return false;
-  const buttons = [...scope.querySelectorAll(BUTTON_SELECTOR)].map(b => ({
-    kind: b.getAttribute(OPTION_KIND_ATTR) || '',
-    labelKind: b.getAttribute(LABEL_KIND_ATTR) || '',
-    scope: b.getAttribute(SCOPE_ATTR) || '',
-  }));
+  if (!scope.matches(CHAT_CARD_SELECTOR) && scope.getAttribute(LAYOUT_ATTR) !== 'compact') return false;
+  const buttons = [...scope.querySelectorAll(BUTTON_SELECTOR)].map(optionOf);
   return AAM.takesTextRules({ state: scope.getAttribute(STATE_ATTR), policy: scope.getAttribute(POLICY_ATTR), menu: !!scope.querySelector(MENU_SELECTOR), buttons });
+}
+
+// A chat card holding several approvals, as opposed to one of its rows
+function isBatch(scope) {
+  return scope.matches(CHAT_CARD_SELECTOR) && scope.getAttribute(LAYOUT_ATTR) === 'batch';
 }
 
 // 從按鈕區往上找第一層有按鈕以外文字的容器（卡片本體），只用它判斷是不是外聯審批，不再往外爬
@@ -154,6 +166,8 @@ function approvalCards() {
       const state = cardState(node);
       const buttons = found || (state && isVisible(node) && { always: null, once: null, data: true, state });
       if (!buttons) continue;
+      // The buttons of a combined card itself allow every approval at once: without rows it only waits
+      if (isBatch(node)) Object.assign(buttons, { always: null, once: null });
       const surface = card.getAttribute('data-hatch-approval-surface') || '';
       cards.set(node, { ...buttons, menu: node.querySelector(MENU_SELECTOR), body: card, heading, surface, approvalId: node.getAttribute(ID_ATTR) || '', muse: true, textRules: takesTextRules(node) });
     }
@@ -457,7 +471,7 @@ async function approve(node, buttons, card, key, onceOnly) {
   approving.set(key, (approving.get(key) || 0) + 1);
   // Every read of this card goes into the log entry: the scan's, the pre-click re-reads, and what was read while it waited
   const reads = [card];
-  const kind = await clickAllow(node, buttons, settings.preferAlways && !onceOnly, target => stillAllowed(node, buttons, key, onceOnly, target, reads));
+  const kind = await clickAllow(node, buttons, settings.preferAlways && !onceOnly, (target, option) => stillAllowed(node, buttons, key, onceOnly, target, reads, option));
   const allReads = [...reads, ...(waited ? [waited] : [])];
   const evidence = allReads.reduce(mergeCards);
   if (approving.get(key) > 1) approving.set(key, approving.get(key) - 1);
@@ -488,8 +502,9 @@ async function approve(node, buttons, card, key, onceOnly) {
 }
 
 // Re-reads the card on fresh bridge data; a different key means the node now holds another approval.
-// With a target, the buttons are picked again from the attributes that same fresh mark wrote, and the target must still be the pick
-function stillAllowed(node, buttons, key, onceOnly, target, reads) {
+// With a target, the buttons are picked again from the attributes that same fresh mark wrote, and the target must still be the pick.
+// option is set for a menu item picked by data: the item must still carry that same option
+function stillAllowed(node, buttons, key, onceOnly, target, reads, option) {
   if (!node.isConnected) return false;
   const card = cardOf(node, buttons);
   reads.push(card);
@@ -498,8 +513,9 @@ function stillAllowed(node, buttons, key, onceOnly, target, reads) {
   // A card sent to the text rules must be sent there again by the attributes this fresh mark wrote, for the same approval
   if (buttons.textRules) return freshlyMarked(node) && (node.getAttribute(ID_ATTR) || '') === buttons.approvalId && takesTextRules(node);
   // Without data the check stays main's, except that data turning up since the scan sends the card back to the next scan
-  if (!buttons.data) return !cardState(node);
+  if (!buttons.data) return !cardState(node) && !isBatch(node);
   if (!freshlyMarked(node) || (node.getAttribute(ID_ATTR) || '') !== (buttons.approvalId || '')) return false;
+  if (option) return cardState(node) === 'clean' && JSON.stringify(optionOf(target)) === JSON.stringify(option);
   return AAM.samePick(buttons, findAllowButtons(node), target);
 }
 
@@ -529,15 +545,17 @@ function releaseRefused(node, buttons, key, onceOnly, evidence, held, reads) {
 // allowed() is asked right before clicking, and again after the menu wait, since muse may have swapped the card meanwhile.
 // Returns null when nothing was clicked
 async function clickAllow(node, buttons, preferAlways, allowed) {
-  const { always, once, menu, data } = buttons;
+  const { always, once, menu, data, state } = buttons;
   if (!allowed()) return null;
-  // Menu items are not read from approval data, so a card read from data never opens the menu
-  const item = preferAlways && !always && once && menu && !data && isClickable(menu) ? await openAlwaysItem(menu) : null;
+  // bridge.js reads menu items from data in the compact layout only, so another card read from data never opens the menu
+  const byData = state === 'clean' && node.getAttribute(LAYOUT_ATTR) === 'compact';
+  const item = preferAlways && !always && once && menu && (!data || byData) && isClickable(menu) ? await openAlwaysItem(menu, byData && node) : null;
+  const option = item && byData ? optionOf(item) : null;
   const target = item || AAM.clickTarget(buttons, preferAlways);
   const inPlace = item
     ? node.contains(menu) && !!document.getElementById(menu.getAttribute('aria-controls'))?.contains(item)
     : !!target && target.isConnected && node.contains(target);
-  if (!inPlace || !allowed(target) || !isClickable(target) || (item && !isVisible(menu))) {
+  if (!inPlace || !allowed(target, option) || !isClickable(target) || (item && !isVisible(menu))) {
     if (item) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     return null;
   }
@@ -546,7 +564,8 @@ async function clickAllow(node, buttons, preferAlways, allowed) {
 }
 
 // Radix 選單要 pointerdown 才會打開，選項渲染在卡片外，從 aria-controls 找；找不到一律允許就關掉選單
-async function openAlwaysItem(menu) {
+// With dataNode, that row is marked afresh once the menu is open, and only an item confirmed as always counts
+async function openAlwaysItem(menu, dataNode) {
   if (menu.getAttribute('aria-expanded') !== 'true') {
     menu.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
   }
@@ -554,7 +573,9 @@ async function openAlwaysItem(menu) {
     await new Promise(resolve => setTimeout(resolve, 100));
     const list = document.getElementById(menu.getAttribute('aria-controls'));
     if (!list) continue;
-    const item = [...list.querySelectorAll('[role="menuitem"]')].find(i => ALWAYS_RE.test(labelOf(i)));
+    if (dataNode) freshPurchase(dataNode);
+    const isAlways = i => (dataNode ? AAM.optionRole(optionOf(i)) === 'always' && isClickable(i) : ALWAYS_RE.test(labelOf(i)));
+    const item = [...list.querySelectorAll('[role="menuitem"]')].find(isAlways);
     if (item) return item;
     break;
   }
