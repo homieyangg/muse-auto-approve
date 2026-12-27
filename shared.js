@@ -6,6 +6,8 @@ const AAM = (() => {
   const LOCAL_DEFAULTS = { log: [], allowOnce: [], dismissed: [], approvals: 0, installedAt: 0, ratingDismissed: false, museChats: [], unreadable: { count: 0, lastSeen: 0, lang: '' }, lastVersion: '', newsVersion: '' };
   const LOG_LIMIT = 200;
   const REPORT_GROUP_LIMIT = 8;
+  // An entry whose approval never comes back stays in allowOnce, so only the newest are kept
+  const ONCE_LIMIT = 50;
   // Each permission type seen on a purchase card is its own local key, so writes from several tabs never overwrite
   // each other
   const PURCHASE_KEY_PREFIX = 'purchasePolicy:';
@@ -183,6 +185,9 @@ const AAM = (() => {
     const subject = card.host || card.policy || card.action || '';
     return `${card.site ? `${subject}@${card.site}` : subject}|${card.chat}`;
   }
+
+  // What "Just this once" stores in allowOnce: the approval id, or the card's key when it has no id
+  const onceEntry = (id, key) => (id ? `id:${id}` : key);
 
   // Name shown in the popup and settings for a card, log entry, or action rule
   function cardLabel(item, t) {
@@ -394,7 +399,7 @@ const AAM = (() => {
     return cur[0] !== prev[0] || cur[1] !== prev[1];
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, REPORT_GROUP_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, reportSource, reportLanguage, reportDetails, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, REPORT_GROUP_LIMIT, ONCE_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, reportSource, reportLanguage, reportDetails, cardKey, onceEntry, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;
