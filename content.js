@@ -20,7 +20,6 @@ const REVIEW_RETRY_MS = 10000;
 const REVIEW_BLOCK_MS = 10 * 60 * 1000;
 const UNREADABLE_DEBOUNCE_MS = 3000;
 const UNREADABLE_REFRESH_MS = 60000;
-const LANG_CODE_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
 // bridge.js 從 React 內部讀出來標在 DOM 上的審批 ID、權限種類和全部待審 ID
 const ID_ATTR = 'data-maa-approval-id';
 // Set by bridge.js when muse's data marks the approval as a checkout or purchase
@@ -62,7 +61,7 @@ const approving = new Map();
 const heldRows = new Set();
 // Log only: keys this tab had waiting or held when the extension was turned off, settled at the next tracking scan
 const untracked = new Set();
-const unreadableSince = new Map();
+const unreadableCards = new Map();
 let lastUnreadable = { count: 0, at: 0 };
 let lastReviewAt = 0;
 let lastClickedBanner = '';
@@ -172,6 +171,8 @@ function contextAlive() {
   if (chrome.runtime?.id) return true;
   observer.disconnect();
   clearInterval(timer);
+  document.removeEventListener?.('click', recordManualClick, true);
+  unreadableCards.clear();
   return false;
 }
 
@@ -457,6 +458,10 @@ async function approve(node, buttons, card, key, onceOnly) {
   else approving.delete(key);
   const held = heldRows.delete(key);
   if (!kind) return releaseRefused(node, buttons, key, onceOnly, evidence, held, allReads);
+  const tracked = unreadableCards.get(node);
+  if (tracked && tracked.id === card.approvalId) {
+    tracked.click = onceOnly ? 'popup request' : kind === 'always' ? 'auto always' : 'auto once';
+  }
   waitingState.delete(key);
   console.info('[MAA] approved', card.host || card.action, card.chat);
   updateLocal({ log: [], approvals: 0, allowOnce: [] }, data => {
@@ -647,20 +652,85 @@ function unreadableChatNodes() {
   return nodes;
 }
 
-// Counts a chat card only after it stays unreadable across scans for UNREADABLE_DEBOUNCE_MS, and clears once clean or gone
+function reportCardType(node, card) {
+  const policy = node.getAttribute(POLICY_ATTR) || '';
+  const payload = node.getAttribute('data-maa-report-payload');
+  if (node.hasAttribute(PURCHASE_ATTR)) return 'purchase';
+  if (policy === AAM.UPLOAD_POLICY) return 'upload';
+  if (AAM.isPurchase(card)) return 'purchase';
+  if (card.host) return 'website';
+  if (payload === 'network' || policy === 'tool.web_fetch') return 'web access';
+  if (payload === 'connector' || policy.startsWith('connector.')) return 'connector action';
+  if (/\bupload\b|上傳|上传|アップロード/i.test(card.title)) return 'upload';
+  return 'unknown';
+}
+
+function reportTaskSource(node, text, batch) {
+  const source = node.getAttribute('data-maa-report-source');
+  if (source === 'scheduled task') return source;
+  const fromText = AAM.reportSource(text);
+  if (fromText !== 'unknown') return fromText;
+  if (source || !batch) return source;
+  // A shared caption can describe the whole batch. Text inside a sibling item cannot.
+  const card = node.closest(CHAT_CARD_SELECTOR);
+  const captions = [...card.querySelectorAll('p')].filter(p => !p.closest(SUB_APPROVAL_SELECTOR));
+  return AAM.reportSource(captions.map(labelOf).join(' '));
+}
+
+function unreadableDetails(node, tracked) {
+  const batch = !node.matches(CHAT_CARD_SELECTOR);
+  const text = labelOf(node);
+  const card = AAM.parseCard(text, batch ? subHeading(node) : '');
+  const reason = node.getAttribute('data-maa-read-error') || (node.getAttribute(STATE_ATTR) === 'anomalous' ? 'inconsistent options' : 'missing data');
+  return AAM.reportDetails({
+    layout: batch ? 'batch item' : 'single',
+    type: reportCardType(node, card),
+    source: reportTaskSource(node, text, batch),
+    reason: tracked.id ? reason : 'no approval ID',
+    click: tracked.click,
+  });
+}
+
+// Count only trusted clicks on a tracked decision button. A disappearing card alone proves nothing.
+function recordManualClick(event) {
+  if (!event.isTrusted || !unreadableCards.size) return;
+  const button = event.target.closest?.(BUTTON_SELECTOR);
+  const node = button?.closest(SUB_APPROVAL_SELECTOR) || button?.closest(CHAT_CARD_SELECTOR);
+  const tracked = unreadableCards.get(node);
+  if (!tracked || tracked.id !== (node.getAttribute(ID_ATTR) || '')) return;
+  const pick = findAllowButtons(node);
+  if (DENY_RE.test(labelOf(button)) || AAM.optionRole({ kind: button.getAttribute(OPTION_KIND_ATTR) }) === 'deny') tracked.click = 'manual deny';
+  else if (pick && (button === pick.once || button === pick.always)) tracked.click = 'manual allow';
+}
+
+// Keep IDs and text in this tab only. A DOM node can be reused for another approval.
 function syncUnreadable(now, tracking) {
   const current = new Set(tracking ? unreadableChatNodes() : []);
-  for (const node of unreadableSince.keys()) if (!current.has(node)) unreadableSince.delete(node);
-  for (const node of current) if (!unreadableSince.has(node)) unreadableSince.set(node, now);
+  for (const node of unreadableCards.keys()) if (!current.has(node)) unreadableCards.delete(node);
+  const groups = new Map();
   let count = 0;
-  for (const since of unreadableSince.values()) if (now - since >= UNREADABLE_DEBOUNCE_MS) count++;
+  for (const node of current) {
+    const id = node.getAttribute(ID_ATTR) || '';
+    const text = id ? '' : labelOf(node);
+    const tracked = unreadableCards.get(node);
+    if (!tracked || tracked.id !== id || tracked.text !== text) {
+      unreadableCards.set(node, { id, text, since: now, click: 'none observed' });
+      continue;
+    }
+    if (now - tracked.since < UNREADABLE_DEBOUNCE_MS) continue;
+    count++;
+    const details = unreadableDetails(node, tracked);
+    const key = JSON.stringify(details);
+    if (groups.has(key)) groups.get(key).count++;
+    else if (groups.size < AAM.REPORT_GROUP_LIMIT) groups.set(key, { ...details, count: 1 });
+  }
   if (count > 0) {
-    if (count === lastUnreadable.count && now - lastUnreadable.at < UNREADABLE_REFRESH_MS) return;
-    lastUnreadable = { count, at: now };
     const raw = (document.documentElement.getAttribute('lang') || document.documentElement.lang || '').trim();
-    // The value ends up in the report link, so keep only language codes
-    const lang = LANG_CODE_RE.test(raw) ? raw : '';
-    chrome.storage.local.set({ unreadable: { count, lastSeen: now, lang } }).catch(() => {});
+    const summary = { count, lang: AAM.reportLanguage(raw), groups: [...groups.values()] };
+    const signature = JSON.stringify(summary);
+    if (signature === lastUnreadable.signature && now - lastUnreadable.at < UNREADABLE_REFRESH_MS) return;
+    lastUnreadable = { count, at: now, signature };
+    chrome.storage.local.set({ unreadable: { ...summary, lastSeen: now } }).catch(() => {});
   } else if (lastUnreadable.count > 0) {
     lastUnreadable = { count: 0, at: now };
     chrome.storage.local.set({ unreadable: { count: 0, lastSeen: 0, lang: '' } }).catch(() => {});
@@ -720,6 +790,7 @@ function scheduleScan() {
 }
 
 const observer = new MutationObserver(scheduleScan);
+document.addEventListener?.('click', recordManualClick, true);
 observer.observe(document.documentElement, { childList: true, subtree: true });
 const timer = setInterval(scan, 2000);
 

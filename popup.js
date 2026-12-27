@@ -61,11 +61,31 @@ function showUnreadable() {
   return !!u && u.count > 0 && u.lastSeen > 0 && Date.now() - u.lastSeen <= UNREADABLE_RECENT_MS;
 }
 
+function reportRows(groups, count) {
+  if (!Array.isArray(groups) || !groups.length) return [];
+  const rows = [
+    '',
+    'Chat cards at the last scan. Clicks observed in this tab do not confirm approval.',
+    '',
+    '| Count | Layout | Card type | Task source | Read error | Last click |',
+    '| ---: | --- | --- | --- | --- | --- |',
+  ];
+  let remaining = count;
+  for (const group of groups.slice(0, AAM.REPORT_GROUP_LIMIT)) {
+    if (!Number.isSafeInteger(group?.count) || group.count < 1 || group.count > remaining) continue;
+    const { layout, type, source, reason, click } = AAM.reportDetails(group);
+    rows.push(`| ${group.count} | ${layout} | ${type} | ${source} | ${reason} | ${click} |`);
+    remaining -= group.count;
+  }
+  if (remaining) rows.push('', `Other unreadable cards: ${remaining}`);
+  return rows;
+}
+
 function unreadableIssueUrl(unreadable) {
   const version = chrome.runtime.getManifest().version;
-  const browserLang = chrome.i18n?.getUILanguage?.() || 'unknown';
-  const museLang = unreadable?.lang || 'unknown';
-  const count = unreadable?.count || 0;
+  const browserLang = AAM.reportLanguage(chrome.i18n?.getUILanguage?.()) || 'unknown';
+  const museLang = AAM.reportLanguage(unreadable?.lang) || 'unknown';
+  const count = Number.isSafeInteger(unreadable?.count) && unreadable.count > 0 ? unreadable.count : 0;
   const params = new URLSearchParams({
     title: 'Chat approval card could not be read',
     body: [
@@ -73,6 +93,7 @@ function unreadableIssueUrl(unreadable) {
       `Browser UI language: ${browserLang}`,
       `Muse UI language: ${museLang}`,
       `Unreadable chat cards: ${count}`,
+      ...reportRows(unreadable?.groups, count),
     ].join('\n'),
   });
   return `${AAM.REPO_URL}/issues/new?${params.toString()}`;

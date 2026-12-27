@@ -5,6 +5,7 @@ const AAM = (() => {
   const SETTINGS_DEFAULTS = { enabled: true, mode: 'trusted', preferAlways: true, openBackground: true, includeActions: false, lang: 'auto', sites: [], chats: [], actions: [] };
   const LOCAL_DEFAULTS = { log: [], allowOnce: [], dismissed: [], approvals: 0, installedAt: 0, ratingDismissed: false, museChats: [], unreadable: { count: 0, lastSeen: 0, lang: '' }, lastVersion: '', newsVersion: '' };
   const LOG_LIMIT = 200;
+  const REPORT_GROUP_LIMIT = 8;
   // Each permission type seen on a purchase card is its own local key, so writes from several tabs never overwrite
   // each other
   const PURCHASE_KEY_PREFIX = 'purchasePolicy:';
@@ -16,10 +17,11 @@ const AAM = (() => {
   // 來源：副聊天室寫「此任務來自…」，排程任務寫「這是針對排定的…任務」，排程名稱也當成聊天室，才能用信任清單涵蓋
   // 日本語は「このタスクは…から」「予定されたタスク「…」」のような言い回しになる
   const CHAT_RES = [
-    /此任務來自([^。]*)。/, /此任务来自([^。]*)。/, /這是針對排定的([^。]*)任務。/, /这是预定任务([^。]*)。/,
-    /this task (?:is |comes |came )?from ([^.]*)\./i, /this is for the scheduled task ([^.]*)\./i,
-    /このタスクは([^。]*)から/, /このタスクは([^。]*)のため/, /これは([^。]*)という予定/,
-    /(?:予定|スケジュール)されたタスク[「『“"]([^」』”"]+)[」』”"]/,
+    [/此任務來自([^。]*)。/, 'side chat'], [/此任务来自([^。]*)。/, 'side chat'],
+    [/這是針對排定的([^。]*)任務。/, 'scheduled task'], [/这是预定任务([^。]*)。/, 'scheduled task'],
+    [/this task (?:is |comes |came )?from ([^.]*)\./i, 'side chat'], [/this is for the scheduled task ([^.]*)\./i, 'scheduled task'],
+    [/このタスクは([^。]*)から/, 'side chat'], [/このタスクは([^。]*)のため/, 'chat thread'], [/これは([^。]*)という予定/, 'scheduled task'],
+    [/(?:予定|スケジュール)されたタスク[「『“"]([^」』”"]+)[」』”"]/, 'scheduled task'],
   ];
   const QUOTED_RE = /[「『“"]([^」』”"]+)[」』”"]/;
   // English verbs need word boundaries, otherwise the "Browser" connector name in browser cards reads as "browse"
@@ -138,7 +140,7 @@ const AAM = (() => {
     const title = (heading ? cleanText(heading) : t.split(/[？?]/)[0]).slice(0, 120);
     const hostMatch = ACCESS_RE.test(title) ? title.match(HOST_RE) : null;
     let chat = '';
-    for (const re of CHAT_RES) {
+    for (const [re] of CHAT_RES) {
       const m = t.match(re);
       if (!m) continue;
       const quoted = m[1].match(QUOTED_RE);
@@ -148,6 +150,27 @@ const AAM = (() => {
     const host = hostMatch ? hostMatch[0].toLowerCase() : '';
     const uploadSite = !host && policy === UPLOAD_POLICY ? normalizeHost(site) : '';
     return { host, chat, title, action: host ? '' : title, policy: host ? '' : policy || '', site: uploadSite };
+  }
+
+  function reportSource(text) {
+    const cleaned = cleanText(text);
+    return CHAT_RES.find(([re]) => re.test(cleaned))?.[1] || 'unknown';
+  }
+
+  function reportLanguage(value) {
+    return typeof value === 'string' && /^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?$/i.test(value) ? value : '';
+  }
+
+  // Validate both page-derived values and stored data before building a public issue URL.
+  function reportDetails(row) {
+    const pick = (value, choices) => choices.includes(value) ? value : 'unknown';
+    return {
+      layout: pick(row?.layout, ['single', 'batch item']),
+      type: pick(row?.type, ['website', 'web access', 'upload', 'connector action', 'purchase']),
+      source: pick(row?.source, ['chat thread', 'side chat', 'scheduled task']),
+      reason: pick(row?.reason, ['no approval ID', 'no button keys', 'no decision options', 'inconsistent options', 'option read failed', 'missing data']),
+      click: pick(row?.click, ['none observed', 'auto once', 'auto always', 'popup request', 'manual allow', 'manual deny']),
+    };
   }
 
   function cardKey(card) {
@@ -365,7 +388,7 @@ const AAM = (() => {
     return cur[0] !== prev[0] || cur[1] !== prev[1];
   }
 
-  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
+  return { SETTINGS_DEFAULTS, LOCAL_DEFAULTS, LOG_LIMIT, REPORT_GROUP_LIMIT, STORE_URL, REPO_URL, ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, bareHost, hostMatches, parseCard, reportSource, reportLanguage, reportDetails, cardKey, cardLabel, actionLabel, isTrusted, isPurchase, purchaseKey, purchasePoliciesIn, UPLOAD_POLICY, addSiteRule, addActionRule, ruleChange, markConflicts, addChatRule, newId, mergePending, sanitizeSettings, newsKey, shouldShowNews };
 })();
 
 if (typeof module !== 'undefined') module.exports = AAM;

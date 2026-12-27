@@ -25,6 +25,7 @@
   const OPTION_ATTRS = { kind: 'data-maa-option-kind', labelKind: 'data-maa-label-kind', scope: 'data-maa-scope' };
   const DATA_PATH_ATTR = 'data-maa-data-path';
   const STATE_ATTR = 'data-maa-state';
+  const READ_ERROR_ATTR = 'data-maa-read-error';
   let timer = null;
   let queryClient = null;
 
@@ -167,11 +168,11 @@
       const key = decisionKeyOf(fiber, walk);
       return { key, own: key === undefined ? null : approvalsOfFiber(fiber, walk) };
     });
-    if (reads.every(r => r.key === null)) return none;
+    if (reads.every(r => r.key === null)) return { ...none, error: 'no button keys' };
     const cached = pendingById(id);
     const cardSide = [...new Set([approval, ...reads.flatMap(r => r.own || [])])].filter(a => a?.approvalId === id && hasData(a));
     const sources = [...cardSide, ...(hasData(cached) ? [cached] : [])];
-    if (!sources.length) return none;
+    if (!sources.length) return { ...none, error: 'no decision options' };
     let anomalous = !cardSide.length, keyed = 0;
     const marks = reads.map(({ key, own }) => {
       const m = typeof key === 'string' ? key.match(DECISION_KEY_RE) : null;
@@ -223,6 +224,17 @@
     if (result.marks) buttons.forEach((b, i) => writeOption(b, result.marks[i]));
     setAttr(el, STATE_ATTR, result.state);
     setAttr(el, DATA_PATH_ATTR, result.missing ? 'missing' : '');
+    setAttr(el, READ_ERROR_ATTR, result.error || (result.state === 'anomalous' ? 'inconsistent options' : ''));
+  }
+
+  // Only expose source and payload categories for diagnostics, never thread or schedule IDs.
+  function markReportContext(el, approval) {
+    const scope = approval?.scope;
+    const hasId = id => typeof id === 'string' && !!id.trim();
+    const scheduled = hasId(approval?.scheduleId) || hasId(scope?.scheduleId);
+    const payload = approval?.serverPresentation?.payloadType;
+    setAttr(el, 'data-maa-report-source', scheduled ? 'scheduled task' : hasId(scope?.threadId) ? 'chat thread' : '');
+    setAttr(el, 'data-maa-report-payload', payload === 'network' || payload === 'connector' ? payload : '');
   }
 
   // Unknown removes every attribute. Returns whether the node got a verified answer from approval data
@@ -249,6 +261,12 @@
       const chat = onChatCard(el);
       setAttr(el, STATE_ATTR, chat ? 'anomalous' : '');
       setAttr(el, DATA_PATH_ATTR, chat ? 'missing' : '');
+      setAttr(el, READ_ERROR_ATTR, chat ? 'option read failed' : '');
+    }
+    try {
+      markReportContext(el, approvals?.length === 1 && el.hasAttribute(DATA_PATH_ATTR) ? approvals[0] : null);
+    } catch {
+      markReportContext(el, null);
     }
     return !!marks?.found;
   }
