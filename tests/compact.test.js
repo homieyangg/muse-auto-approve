@@ -162,7 +162,7 @@ function compactRow(doc, approval, spec = {}) {
   const options = approval.serverPresentation.decisionOptions || [];
   const allow = options.filter(o => !o.kind.startsWith('deny'));
   const deny = options.find(o => o.kind.startsWith('deny')) || { kind: 'deny', labelText: '拒絕' };
-  const { primaryText = allow[0]?.labelText ?? '允許一次', denyKey = `${id}-compact-deny-0-${deny.kind}`, items = allow.slice(1), itemKey = (o, i) => `${id}-compact-allow-${i}-${o.kind}`, itemLabel = o => o.labelText, componentOptions = options, itemDisabled = false, missing = [], allowDepth = 3 } = spec;
+  const { primaryText = allow[0]?.labelText ?? '允許一次', denyKey = `${id}-compact-deny-0-${deny.kind}`, items = allow.slice(1), itemKey = (o, i) => `${id}-compact-allow-${i}-${o.kind}`, itemLabel = o => o.labelText, componentOptions = options, itemDisabled = false, itemUnder = null, missing = [], allowDepth = 3 } = spec;
   const primary = new El('button', { 'data-hatch-approval-primary-action': 'true' }, [], primaryText);
   const trigger = new El('button', { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, [], '');
   const denyButton = new El('button', {}, [], deny.labelText);
@@ -173,6 +173,7 @@ function compactRow(doc, approval, spec = {}) {
   const menuChain = chain(trigger, 25);
   const itemEls = items.map(o => new El('div', { role: 'menuitem' }, [], itemLabel(o)));
   const itemChains = itemEls.map((item, i) => chain(item, 12, { 12: { key: itemKey(items[i], i), props: { label: itemLabel(items[i]), disabled: itemDisabled, onSelect() {} } } }));
+  if (itemUnder) for (const c of itemChains) c.fibers[6].memoizedProps = { approval: itemUnder };
   link(menuChain.top, [menuChain.top.child, ...itemChains.map(c => c.top)]);
   const decision = { memoizedProps: { approval, decisionOptions: componentOptions, isDisabled: false, trackingMetadata: {}, onDecide() {} } };
   link(decision, [allowChain.top, ...(items.length ? [menuChain.top] : []), denyChain.top]);
@@ -200,7 +201,7 @@ function compactRow(doc, approval, spec = {}) {
 
 // The combined card with its rows and, below them, the three buttons for all approvals at once. single: a card for one
 // approval without them, under a list of that approval. rowsDrawn false: the rows are not in the page yet
-function combinedCard(doc, approvals, specs = [], { surface = 'chat', single = false, rowsDrawn = true, allTexts = ['全部允許一次', '全部一律允許', '全部拒絕'], text = 'Nova 需要核准才能繼續。' } = {}) {
+function combinedCard(doc, approvals, specs = [], { surface = 'chat', single = false, rowsDrawn = true, allDepth = 3, allTexts = ['全部允許一次', '全部一律允許', '全部拒絕'], text = 'Nova 需要核准才能繼續。' } = {}) {
   const container = {};
   const root = { stateNode: container, memoizedProps: {} };
   container.current = root;
@@ -210,7 +211,7 @@ function combinedCard(doc, approvals, specs = [], { surface = 'chat', single = f
   const comp = { memoizedProps: { approvals } };
   link(root, [comp]);
   link(comp, [cardHost]);
-  link(cardHost, [...rows.map(r => r.comp), ...all.map(b => chain(b, 3).top)]);
+  link(cardHost, [...rows.map(r => r.comp), ...all.map(b => chain(b, allDepth).top)]);
   const card = new El('div', { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': surface, ...(single && { 'data-hatch-single-approval': 'true' }) }, [new El('p', {}, [], text), ...(rowsDrawn ? rows.map(r => r.el) : []), ...all]);
   card.__reactFiber$test = single ? rows[0].decision : cardHost;
   if (single) rows[0].el.attrs.delete('role');
@@ -335,6 +336,7 @@ test('an unconfirmed menu item is not clicked, nor is any item beside it', async
     'label is not the option text': { itemLabel: () => '一律允許' },
     'one bad item of two': { itemKey: (o, i) => (i ? `b-compact-allow-${i}-${o.kind}` : `a-compact-allow-${i}-${o.kind}`) },
     'no key': { itemKey: () => null },
+    'under another approval, with the key further up': { itemUnder: upload('b') },
     'key cut short': { itemKey: () => 'a-compact-allow-x' },
     'same label as a broad option': {},
     'no label': { itemLabel: () => '' },
@@ -555,6 +557,9 @@ test('a card-level button is never clicked, whatever the number of approvals or 
     'one approval, row not drawn, broad always': [[upload('a', [once, BROAD, deny])], { card: { rowsDrawn: false } }],
     'no React data, no rows': [[upload('a'), upload('b')], { card: { rowsDrawn: false, text: site }, prepare: dropFibers }],
     'no React data, one primary, row without allow button': [[upload('a')], { specs: [{ missing: ['allow'] }], card: { text: site, allTexts: ['Allow all once'] }, prepare: dropFibers }],
+    'no React data, no rows, no always button': [[upload('a'), upload('b')], { card: { rowsDrawn: false, text: site, allTexts: ['Allow all once', 'Deny all'] }, prepare: dropFibers }],
+    'one approval, no rows, the list far above, Chinese': [[upload('a')], { card: { rowsDrawn: false, allDepth: 26, allTexts: ['全部允許一次', '全部一律允許', '全部拒絕'] } }],
+    'one approval, row not recognized and without allow button': [[upload('a')], { specs: [{ missing: ['allow'] }], prepare: ({ rows: [row] }) => row.el.removeAttribute('role') }],
     'one approval, only a row that is not usable': [[upload('a')], { specs: [{ missing: ['allow'] }], card: { allTexts: ['Always allow all'] }, prepare: ({ all }) => { delete all[0].__reactFiber$test; } }],
   };
   for (const [name, [approvals, setup]] of Object.entries(cases)) {
@@ -568,10 +573,13 @@ test('a card-level button is never clicked, whatever the number of approvals or 
 });
 
 test('a card found to be a combined one only right before the click is not clicked', async () => {
-  // One allow button and no rows: until bridge.js reads it, nothing on the page tells it from a single card
+  // muse redraws the single card as a combined one after the scan picked its button
+  const redraw = ({ card }) => {
+    card.setAttribute('data-hatch-single-approval', 'true');
+    card.root.doc.addEventListener('maa-mark', () => card.removeAttribute('data-hatch-single-approval'));
+  };
   for (const approvals of [[upload('a')], [upload('a'), upload('b')]]) {
-    const result = await run(approvals, { premark: false, card: { rowsDrawn: false, allTexts: ['Allow all once', 'Deny all'] } });
-    assert.equal(result.card.getAttribute('data-maa-layout'), 'batch');
+    const result = await run(approvals, { premark: false, prepare: redraw, card: { rowsDrawn: false, allTexts: ['Allow all once', 'Deny all'] } });
     assert.deepEqual(result.all.map(b => b.clicks), [0, 0]);
   }
 });
@@ -643,5 +651,58 @@ test('a disabled menu item is skipped for the once button, by its data or on the
   for (const setup of [{ specs: [{ itemDisabled: true }] }, { prepare: onPage }]) {
     const result = await run([upload('a'), upload('b')], setup);
     assert.deepEqual([result.clicks, result.row.opened, result.row.list], [{ once: 1, items: [0], deny: 0 }, 1, null]);
+  }
+});
+
+// The keys of the usual single card: every button keyed, no menu
+const useCtaKeys = ({ rows: [row] }) => {
+  row.primaryFiber.key = 'a-cta-0-allow_once';
+  row.denyFiber.key = 'a-cta-2-deny';
+  row.trigger.remove();
+};
+// Adds an element to the card whose fiber sits under holder, beside what is already there
+function addBeside(card, holder, el) {
+  const kids = [];
+  for (let c = holder.child; c; c = c.sibling) kids.push(c);
+  link(holder, [...kids, chain(el, 1).top]);
+  return card.card.append(el);
+}
+
+test('a single card is clicked whatever its other buttons sit under and whatever expanders it holds', async () => {
+  const single = { single: true, text: 'Access example.com? This task needs the website.' };
+  const underList = card => addBeside(card, card.rows[0].comp.return, new El('button', {}, [], 'Details'));
+  const expander = card => card.card.append(new El('div', { role: 'button', 'aria-expanded': 'false' }, [new El('button', {}, [], 'Copy')]));
+  const noOptions = upload('a');
+  noOptions.serverPresentation.decisionOptions = null;
+  const cases = {
+    'cta, a button under a list': [upload('a'), card => { useCtaKeys(card); underList(card); }, false, 'clean'],
+    'compact, a button under a list': [upload('a'), underList, true, 'clean'],
+    'read, without the single-card attribute': [upload('a'), ({ card }) => card.removeAttribute('data-hatch-single-approval'), true, 'clean'],
+    'not read, an expander with a button': [upload('a'), card => { useCtaKeys(card); expander(card); dropFibers(card); }, false, null],
+    'no options, an expander with a button': [noOptions, expander, false, null],
+  };
+  for (const [name, [approval, prepare, menu, state]] of Object.entries(cases)) {
+    for (const sync of [EVERYTHING, PREFER_ONCE]) {
+      const result = await run([approval], { sync, prepare, card: single });
+      const always = menu && sync === EVERYTHING;
+      assert.equal(result.card.getAttribute('data-maa-state'), state, name);
+      assert.deepEqual([result.clicks.once, result.clicks.items.some(Boolean), result.clicks.deny], [always ? 0 : 1, always, 0], name);
+    }
+  }
+});
+
+test('the details toggle of a readable single card gets no state or layout, and the card is clicked and not reported', async () => {
+  for (const sync of [EVERYTHING, PREFER_ONCE]) {
+    let toggle;
+    const prepare = card => {
+      useCtaKeys(card);
+      toggle = addBeside(card, card.rows[0].decision, new El('div', { role: 'button', 'aria-expanded': 'false' }, [], 'Details'));
+    };
+    const result = await run([upload('a')], { sync, prepare, card: { single: true } });
+    assert.equal(toggle.getAttribute('data-maa-approval-id'), 'a');
+    assert.deepEqual(['data-maa-state', 'data-maa-layout'].map(name => toggle.getAttribute(name)), [null, null]);
+    assert.equal(result.card.getAttribute('data-maa-state'), 'clean');
+    assert.deepEqual(result.clicks, { once: 1, items: [0], deny: 0 });
+    assert.equal(unreadable(result.env).count, 0);
   }
 });

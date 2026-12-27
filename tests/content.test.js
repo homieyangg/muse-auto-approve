@@ -318,6 +318,7 @@ function panelCard({ itemText = 'Always allow this site', primaryText = 'Allow o
   const menu = new El('button', { 'aria-haspopup': 'menu', 'aria-expanded': 'true', 'aria-controls': 'menu-test-1' }, [], 'More allow options');
   const deny = new El('button', {}, [], 'Deny');
   const attrs = { 'data-testid': 'hatch-inline-approval-card', 'data-hatch-approval-surface': surface };
+  if (surface === 'chat') attrs['data-hatch-single-approval'] = 'true';
   if (!bare) attrs['data-maa-approval-id'] = 'appr-test-50';
   const card = new El('div', attrs, [new El('p', {}, [], 'Access example.com? The assistant wants to open this website.'), new El('div', {}, [primary, menu, deny])]);
   doc.body.append(card);

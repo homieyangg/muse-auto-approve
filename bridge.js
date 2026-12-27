@@ -19,6 +19,8 @@
   const MENU_SELECTOR = '[aria-haspopup="menu"]';
   // A row of a combined card
   const ROW_SELECTOR = '[role="button"][aria-expanded]';
+  // muse sets this on every single chat card and never on a combined one
+  const SINGLE_SELECTOR = '[data-hatch-single-approval="true"]';
   const PRIMARY_SELECTOR = '[data-hatch-approval-primary-action="true"]';
   // The decision key seen on the chat layout's button components a few fibers above each <button>:
   // `<approvalId>-cta-<index>-<kind>`. Searched upward, never at a fixed depth
@@ -33,7 +35,7 @@
   const DATA_PATH_ATTR = 'data-maa-data-path';
   const STATE_ATTR = 'data-maa-state';
   const READ_ERROR_ATTR = 'data-maa-read-error';
-  // 'compact' for a card or row read in the compact layout, 'batch' for a combined chat card
+  // 'compact' for a card or row read in the compact layout
   const LAYOUT_ATTR = 'data-maa-layout';
   let timer = null;
   let queryClient = null;
@@ -228,8 +230,8 @@
   function menuMarks(id, fibers, rest, walk) {
     let doubt = false;
     const marks = fibers.map(fiber => {
-      const f = findUp(fiber, walk, f => COMPACT_KEY_HINT.test(f.key ?? ''));
-      if (!f) return null;
+      const f = findUp(fiber, walk, f => COMPACT_KEY_HINT.test(f.key ?? '') || approvalsInProps(f));
+      if (!COMPACT_KEY_HINT.test(f?.key ?? '')) return null;
       const m = f.key.match(COMPACT_KEY_RE);
       const option = m?.[1] === id ? rest[Number(m[2])] : null;
       const shown = plainText(f.memoizedProps?.label);
@@ -308,10 +310,9 @@
     });
   }
 
-  // Whether a card is a combined one, however many approvals are left: a button of its own sits under a list of approvals. A
-  // single card's buttons have their approval nearer
+  // Whether a card is a combined one, however many approvals are left: a button of its own sits under a list of approvals
   function isCombined(el, buttons, walk) {
-    if (!el.matches(CARD_SELECTOR)) return false;
+    if (!el.matches(CARD_SELECTOR) || el.matches(SINGLE_SELECTOR)) return false;
     const underList = b => {
       const holder = findUp(fiberOf(b), walk, approvalsInProps);
       return !!holder && !Object.values(holder.memoizedProps).some(isApproval);
@@ -337,9 +338,11 @@
     if (!onChatCard(el)) {
       result = { state: '', missing: false, marks: buttons.map(() => null) };
     } else if (approvals?.length > 1 || isCombined(el, buttons, walk)) {
-      result = { state: '', missing: !approvals?.length || approvals.some(a => !hasData(a)), marks: buttons.map(() => null), layout: 'batch' };
+      result = { state: '', missing: !approvals?.length || approvals.some(a => !hasData(a)), marks: buttons.map(() => null) };
     } else if (approvals?.length === 1) {
-      result = optionMarks(approvals[0], buttons.map(b => ({ fiber: fiberOf(b), text: b.textContent, primary: b.matches(PRIMARY_SELECTOR) })), walk, pendingById, el.matches(ROW_SELECTOR));
+      // A single card's details toggle matches the row selector too, but has no buttons
+      const row = el.matches(ROW_SELECTOR) && buttons.length > 0;
+      result = optionMarks(approvals[0], buttons.map(b => ({ fiber: fiberOf(b), text: b.textContent, primary: b.matches(PRIMARY_SELECTOR) })), walk, pendingById, row);
     } else {
       // [] is a card without approval data; null is a non-current walk, unless the node has no React fiber at all
       result = { state: '', missing: !!approvals || !fiberOf(el), marks: buttons.map(() => null) };

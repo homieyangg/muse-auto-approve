@@ -39,7 +39,7 @@ const OPTION_KIND_ATTR = 'data-maa-option-kind';
 const LABEL_KIND_ATTR = 'data-maa-label-kind';
 const SCOPE_ATTR = 'data-maa-scope';
 const MAYBE_ATTR = 'data-maa-option-maybe';
-// 'compact' or 'batch', see bridge.js
+// 'compact' when bridge.js read the card or row in that layout
 const LAYOUT_ATTR = 'data-maa-layout';
 const STATE_ATTR = 'data-maa-state';
 const DATA_PATH_ATTR = 'data-maa-data-path';
@@ -126,15 +126,10 @@ function takesTextRules(scope) {
   return AAM.takesTextRules({ state: scope.getAttribute(STATE_ATTR), policy: scope.getAttribute(POLICY_ATTR), menu: !!scope.querySelector(MENU_SELECTOR), buttons });
 }
 
-// A combined chat card, as opposed to one of its rows or a single card. bridge.js tells from data; for a card it could not
-// read, rows or several allow buttons without muse's single-card attribute do
+// A combined chat card, as opposed to one of its rows or a single card. bridge.js gives it no state, and it lacks the
+// attribute muse sets on every single card
 function isBatch(scope) {
-  if (!scope.matches(CHAT_CARD_SELECTOR)) return false;
-  if (scope.getAttribute(LAYOUT_ATTR) === 'batch') return true;
-  if (scope.getAttribute(STATE_ATTR)) return false;
-  if ([...scope.querySelectorAll(SUB_APPROVAL_SELECTOR)].some(row => row.querySelector(BUTTON_SELECTOR))) return true;
-  const allows = [...scope.querySelectorAll(BUTTON_SELECTOR)].filter(b => b.matches(PRIMARY_SELECTOR) || ALWAYS_RE.test(labelOf(b)));
-  return !scope.matches(SINGLE_SELECTOR) && allows.length > 1;
+  return scope.matches(CHAT_CARD_SELECTOR) && !scope.getAttribute(STATE_ATTR) && !scope.matches(SINGLE_SELECTOR);
 }
 
 // 從按鈕區往上找第一層有按鈕以外文字的容器（卡片本體），只用它判斷是不是外聯審批，不再往外爬
