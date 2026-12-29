@@ -50,6 +50,6 @@
   Write-Host '  2. Click "Load unpacked" and choose this folder:'
   Write-Host "       $Dest"
   if ($Copied) { Write-Host '     The path is on your clipboard. Paste it into the folder box at the bottom of the picker and confirm.' }
-  Write-Host "  3. Reload any open muse.ai tabs.`n"
+  Write-Host ""
   Write-Host 'Run the same command again later to update.'
 }

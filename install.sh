@@ -80,5 +80,5 @@ if $copied; then
   if [ "$(uname)" = "Darwin" ]; then printf 'Cmd+Shift+G'; else printf 'Ctrl+L'; fi
   printf ', paste, and confirm.\n'
 fi
-printf '  3. Reload any open muse.ai tabs.\n\n'
+printf '\n'
 printf 'Run the same command again later to update.\n'
