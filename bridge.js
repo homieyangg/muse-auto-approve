@@ -10,6 +10,8 @@
   // Matched against key names, not a fixed list, so checkout kinds muse adds later are still caught
   const PURCHASE_RE = /checkout|purchase|payment/i;
   const MARK_EVENT = 'maa-mark';
+  // A newer copy dispatches this to stop the one before it, so the name must stay the same across versions
+  const STOP_EVENT = 'maa-bridge-stop';
   const MARK_REQUEST_ATTR = 'data-maa-mark-request';
   const MARKED_ATTR = 'data-maa-marked';
   // Only chat-surface cards are read from approval data; the approvals panel and its "more allow options" menu keep main's
@@ -415,7 +417,10 @@
 
   // content.js asks for a fresh mark right before it clicks. Listeners run inside its dispatchEvent, so the answer is
   // there when dispatchEvent returns; echoing its token proves this run read approval data for this node
+  // Bridges up to 1.7.1 cannot be stopped and listen on document. This listener is on window, which the event reaches
+  // first, and ends it there, so an old bridge never answers a request
   function markOnRequest(e) {
+    e.stopPropagation();
     const el = e.target;
     if (!(el instanceof Element)) return;
     el.removeAttribute(MARKED_ATTR);
@@ -478,8 +483,16 @@
     return;
   }
 
-  document.addEventListener(MARK_EVENT, markOnRequest, true);
-  new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
-  setInterval(update, 2000);
+  window.dispatchEvent(new Event(STOP_EVENT));
+  window.addEventListener(MARK_EVENT, markOnRequest, true);
+  const observer = new MutationObserver(schedule);
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+  const interval = setInterval(update, 2000);
+  window.addEventListener(STOP_EVENT, () => {
+    window.removeEventListener(MARK_EVENT, markOnRequest, true);
+    observer.disconnect();
+    clearInterval(interval);
+    clearTimeout(timer);
+  }, { once: true });
   schedule();
 })();

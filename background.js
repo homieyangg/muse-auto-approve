@@ -117,7 +117,43 @@ function setTabPending(tabId, items) {
     .catch(e => console.error('[MAA] setTabPending failed', e));
 }
 
+// Runs in the page's isolated world and answers whether the scripts should go in. In a page still loading Chrome may run
+// this a moment before the manifest's own injection, so it answers a second later, when that one has happened or never will.
+// Without a copy it also leaves the note that makes content.js hold its first click (see clickFrom there)
+function claimPage() {
+  return new Promise(resolve => setTimeout(() => {
+    const free = typeof AAM === 'undefined';
+    if (free) globalThis.maaInjected = true;
+    resolve(free);
+  }, 1000));
+}
+
+// A second run of the same files would throw on their top-level consts, so a page that has them is left alone. documentIds
+// ties the files to the page that answered: after a navigation the manifest takes care of the new one
+async function injectTab(tabId, scripts) {
+  const [page] = await chrome.scripting.executeScript({ target: { tabId }, func: claimPage });
+  if (page?.result !== true) return;
+  const target = { tabId, documentIds: [page.documentId] };
+  await Promise.all(scripts.map(({ js, world = 'ISOLATED' }) => chrome.scripting.executeScript({ target, files: js, world })));
+}
+
+// Chrome runs manifest content scripts on page load only, so tabs open since before the install or update get them here.
+// Nothing waits for this: a frozen tab may never answer. Discarded tabs load the scripts when they wake up
+async function injectOpenTabs({ reason }) {
+  if (reason !== 'install' && reason !== 'update') return;
+  const scripts = chrome.runtime.getManifest().content_scripts;
+  try {
+    const tabs = await chrome.tabs.query({ url: [...new Set(scripts.flatMap(s => s.matches))] });
+    for (const tab of tabs) {
+      if (!tab.discarded) injectTab(tab.id, scripts).catch(e => console.warn('[MAA] could not start in tab', tab.id, e));
+    }
+  } catch (e) {
+    console.error('[MAA] injectOpenTabs failed', e);
+  }
+}
+
 chrome.runtime.onInstalled.addListener(runSetup);
+chrome.runtime.onInstalled.addListener(injectOpenTabs);
 
 chrome.runtime.onStartup.addListener(runSetup);
 

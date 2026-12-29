@@ -48,6 +48,10 @@ const AVATAR_SELECTOR = '[data-hatch-avatar-interaction="true"]';
 // 只有副聊天室的列有右鍵選單，主要聊天室和 WhatsApp 這類頻道沒有
 const CHAT_ROW_SELECTOR = '[data-testid="hatch-thread-row"][data-slot="context-menu-trigger"]';
 
+// background.js put this copy into a page that was already open, where the copy before it may have clicked an approval just
+// now. That copy's own wait before a retry applies to every card here, as which one it clicked is not known
+const clickFrom = globalThis.maaInjected === true ? Date.now() + RETRY_AFTER_MS : 0;
+
 let settings = { ...AAM.SETTINGS_DEFAULTS };
 let allowOnce = [];
 // "Just this once" entries already spent on a click, so one press approves one card even before storage catches up
@@ -191,7 +195,7 @@ function approvalCards() {
   return cards;
 }
 
-// 插件重新載入後，舊分頁裡殘留的這份 script 會失去 chrome.* 權限，自己停掉等分頁重新整理換新版
+// 插件重新載入後，舊分頁裡殘留的這份 script 會失去 chrome.* 權限，自己停掉，由 background.js 注入的新版接手
 function contextAlive() {
   if (chrome.runtime?.id) return true;
   observer.disconnect();
@@ -242,7 +246,7 @@ function scan() {
     trustedKeys.add(key);
     // 批次卡有一項還在處理時 muse 不理同卡其他項目的點擊，一張卡一輪只按一項；
     // 按完 muse 會重畫整張卡（剩一項時變回單張卡、換新節點），等它畫完再按下一項，免得同一項又被按一次
-    if (busyCards.has(buttons.body) || now < (settleUntil.get(buttons.body) || 0)) continue;
+    if (now < clickFrom || busyCards.has(buttons.body) || now < (settleUntil.get(buttons.body) || 0)) continue;
     busyCards.add(buttons.body);
     if (now - (handledAt.get(node) || 0) >= RETRY_AFTER_MS) approve(node, buttons, card, key, onceOnly);
   }
@@ -580,7 +584,8 @@ async function approve(node, buttons, card, key, onceOnly) {
 // With a target, the buttons are picked again from the attributes that same fresh mark wrote, and the target must still be the pick.
 // option is set for a menu item picked by data: the item must still carry that same option
 function stillAllowed(node, buttons, key, onceOnly, target, reads, option) {
-  if (!node.isConnected) return false;
+  // The extension may have been updated during the menu wait: the card is the new copy's then
+  if (!contextAlive() || !node.isConnected) return false;
   const card = withKnownChat(cardOf(node, buttons));
   reads.push(card);
   if (AAM.cardKey(card) !== key || (onceOnly && onceEntryOf(card) !== onceOnly) || !AAG.canAutoApprove(settings, card, onceOnly)) return false;

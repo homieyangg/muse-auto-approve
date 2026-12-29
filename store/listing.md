@@ -140,6 +140,7 @@ muse.ai のアシスタントが新しいサイトや重要なサイトを開こ
 
 - 單一用途：在 muse.ai 頁面自動按下審批卡的允許按鈕。 / Automatically clicks the approve button on muse.ai approval cards.
 - `storage` 權限用途：儲存模式、信任的網站、動作和聊天室（chrome.storage.sync，Chrome 會在使用者自己登入的瀏覽器之間同步），以及最近 200 筆審批紀錄（只在本機）。 / Stores the mode and the trusted sites, actions, and chats (chrome.storage.sync, synced by Chrome between the user's own signed-in browsers) and the last 200 approval records (local only).
+- `scripting` 權限用途：安裝或更新後，讓已經開著的 muse.ai 分頁不用重新整理就能運作，只注入套件內原本就會在 muse.ai 執行的 script。 / Makes muse.ai tabs that are already open work after an install or update without a reload. It only injects the packaged scripts that already run on muse.ai.
 - 主機權限（content script 限 `muse.ai`）用途：需要讀取 muse.ai 頁面找出審批卡並點擊允許按鈕，不在其他網站執行。 / Needed to find approval cards on muse.ai pages and click the approve button. It does not run on any other site.
 - 遠端程式碼：否，所有程式碼都在套件內。 / No remote code.
 - 資料使用：不收集任何使用者資料，三個聲明（不販售、不用於無關用途、不用於信用評估）都勾選。
