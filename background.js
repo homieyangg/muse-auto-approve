@@ -143,6 +143,9 @@ async function injectOpenTabs({ reason }) {
   if (reason !== 'install' && reason !== 'update') return;
   const scripts = chrome.runtime.getManifest().content_scripts;
   try {
+    // The copy this update replaced may have clicked a "Just this once" card without getting to remove the entry, and the
+    // next copy would click that card again. So no tab starts before they are gone; one not used yet has to be pressed again
+    await chrome.storage.local.set({ allowOnce: [] });
     const tabs = await chrome.tabs.query({ url: [...new Set(scripts.flatMap(s => s.matches))] });
     for (const tab of tabs) {
       if (!tab.discarded) injectTab(tab.id, scripts).catch(e => console.warn('[MAA] could not start in tab', tab.id, e));

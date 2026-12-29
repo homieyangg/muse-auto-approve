@@ -31,12 +31,11 @@ function oldBridge() {
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function makeBackground({ tabs = [], query = () => Promise.resolve(tabs), executeScript = () => Promise.resolve([{ frameId: 0, documentId: 'doc', result: true }]) } = {}) {
+function makeBackground({ tabs = [], store = { sync: {}, local: {}, session: {} }, localSet = () => Promise.resolve(), query = () => Promise.resolve(tabs), executeScript = () => Promise.resolve([{ frameId: 0, documentId: 'doc', result: true }]) } = {}) {
   const calls = [], queries = [], created = [], badges = [], icons = [], installed = [], startup = [];
-  const store = { sync: {}, local: {}, session: {} };
   const area = name => ({
     get: query => Promise.resolve(typeof query === 'string' ? (query in store[name] ? { [query]: store[name][query] } : {}) : { ...query, ...store[name] }),
-    set: values => { Object.assign(store[name], values); return Promise.resolve(); },
+    set: values => (name === 'local' ? localSet(values) : Promise.resolve()).then(() => { Object.assign(store[name], values); }),
     remove: () => Promise.resolve(),
   });
   const ctx = {
@@ -129,6 +128,25 @@ test('a tab that rejects and one that never answers hold up nothing', async () =
   assert.deepEqual(plain(bg.created), [{ url: 'welcome.html' }]);
   assert.equal(bg.badges.length, 1);
   assert.equal(bg.icons.length, 1);
+});
+
+test('the saved "Just this once" entries are gone before any tab starts, and only after an install or an update', async () => {
+  for (const [reason, left] of [['install', []], ['update', []], ['chrome_update', ['id:a']], ['shared_module_update', ['id:a']]]) {
+    const store = { sync: {}, local: { allowOnce: ['id:a'] }, session: {} };
+    const seen = [];
+    const bg = makeBackground({ store, tabs: [{ id: 1 }], executeScript: () => { seen.push([...store.local.allowOnce]); return Promise.resolve([{ documentId: 'doc', result: true }]); } });
+    bg.install(reason);
+    await tick();
+    assert.deepEqual(plain(store.local.allowOnce), left, reason);
+    assert.deepEqual(seen, left.length ? [] : [[], [], []], reason);
+  }
+});
+
+test('no tab starts while the "Just this once" entries could not be removed', async () => {
+  const bg = makeBackground({ tabs: [{ id: 1 }], localSet: values => ('allowOnce' in values ? Promise.reject(new Error('disk full')) : Promise.resolve()) });
+  bg.install('update');
+  await tick();
+  assert.equal(bg.calls.length, 0);
 });
 
 test('a failing tab query leaves the welcome page alone', async () => {
@@ -252,9 +270,9 @@ function makePage() {
       try { vm.runInContext(source, where.ctx); } catch (e) { page.errors.push(e.message); }
     }
   };
-  // The isolated world of one installed version, whose chrome.* dies when the next one replaces it
-  page.extension = (sync = { mode: 'all' }) => {
-    const store = { sync: { ...AAM.SETTINGS_DEFAULTS, ...sync }, local: { ...AAM.LOCAL_DEFAULTS } };
+  // The isolated world of one installed version, whose chrome.* dies when the next one replaces it. The next one gets the
+  // store of the one before, as an update keeps chrome.storage
+  page.extension = (sync = { mode: 'all' }, store = { sync: { ...AAM.SETTINGS_DEFAULTS, ...sync }, local: { ...AAM.LOCAL_DEFAULTS }, session: {} }) => {
     const area = name => ({
       get(defaults, cb) { const out = { ...defaults, ...store[name] }; if (cb) cb(out); return Promise.resolve(out); },
       set(values) { Object.assign(store[name], values); return Promise.resolve(); },
@@ -264,6 +282,7 @@ function makePage() {
     const inject = ({ js, world }) => page.run(world === 'MAIN' ? page.main : isolated, js.map(read));
     return {
       ...isolated,
+      store,
       kill() { delete runtime.id; },
       manifestInjection: () => SCRIPTS.forEach(inject),
       async executeScript({ func, files, world }) {
@@ -279,7 +298,7 @@ function makePage() {
   };
   // Waits for the scripts of a tab open during the install or update
   page.openTab = async extension => {
-    makeBackground({ tabs: [{ id: 1 }], executeScript: extension.executeScript }).install('update');
+    makeBackground({ tabs: [{ id: 1 }], store: extension.store, executeScript: extension.executeScript }).install('update');
     await sleep(1600);
   };
   return page;
@@ -363,6 +382,46 @@ test('an approval the old copy just clicked is not clicked again by the new copy
   next.ctx.scan();
   await tick();
   assert.equal(allow.clicks, 2);
+});
+
+// The update lands between the old copy's click and its removal of the entry, and muse leaves the card on the page
+test('a "Just this once" the old copy already spent is not spent again after the update, also on a checkout', async () => {
+  for (const approval of [{}, { browserCheckoutApproval: {} }]) {
+    const page = makePage(), old = page.extension({ mode: 'trusted' });
+    const { allow } = addCard(page, { approval });
+    old.store.local.allowOnce = ['id:appr-1'];
+    await page.load(old);
+    old.ctx.scan();
+    old.kill();
+    assert.equal(allow.clicks, 1);
+    await tick();
+    assert.deepEqual(plain(old.store.local.allowOnce), ['id:appr-1']);
+    const next = page.extension(undefined, old.store);
+    await page.openTab(next);
+    assertOneCopy(page, next);
+    for (let i = 0; i < 3; i++) {
+      page.clock.now += RETRY_MS;
+      next.ctx.scan();
+      await tick();
+    }
+    assert.equal(allow.clicks, 1);
+  }
+});
+
+test('a "Just this once" pressed after the update is used, even before the tab has started', async () => {
+  const page = makePage(), extension = page.extension({ mode: 'trusted' });
+  const { allow } = addCard(page, { approval: { browserCheckoutApproval: {} } });
+  extension.store.local.allowOnce = ['id:old'];
+  const started = page.openTab(extension);
+  await sleep(300);
+  assert.deepEqual([extension.store.local.allowOnce.length, extension.intervals.size], [0, 0]);
+  extension.store.local.allowOnce = ['id:appr-1'];
+  await started;
+  page.clock.now += RETRY_MS;
+  extension.ctx.scan();
+  await tick();
+  assert.equal(allow.clicks, 1);
+  assert.deepEqual(plain(extension.store.local.allowOnce), []);
 });
 
 test('a copy that loads with its page does not hold its first click', async () => {
