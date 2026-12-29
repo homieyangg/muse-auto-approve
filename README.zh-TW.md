@@ -51,7 +51,7 @@ irm https://raw.githubusercontent.com/homieyangg/muse-auto-approve/main/install.
 
    <img src="docs/images/zh-TW/install-load-unpacked.png" width="720" alt="載入未封裝項目按鈕與載入後的插件">
 
-4. 重新整理 muse.ai 分頁，點工具列的插件圖示確認有啟用。沒看到圖示的話，點拼圖圖示釘選出來。
+4. 點工具列的插件圖示確認有啟用。沒看到圖示的話，點拼圖圖示釘選出來。
 
    <img src="docs/images/zh-TW/popup.png" width="300" alt="插件的 popup">
 

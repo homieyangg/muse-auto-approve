@@ -51,7 +51,7 @@ irm https://raw.githubusercontent.com/homieyangg/muse-auto-approve/main/install.
 
    <img src="docs/images/zh-TW/install-load-unpacked.png" width="720" alt="加载已解压的扩展程序按钮与加载后的插件">
 
-4. 刷新 muse.ai 标签页，点击工具栏上的插件图标确认已启用。没看到图标的话，点击拼图图标将其固定到工具栏。
+4. 点击工具栏上的插件图标确认已启用。没看到图标的话，点击拼图图标将其固定到工具栏。
 
    <img src="docs/images/zh-TW/popup.png" width="300" alt="插件弹窗界面">
 

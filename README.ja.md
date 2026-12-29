@@ -51,7 +51,7 @@ irm https://raw.githubusercontent.com/homieyangg/muse-auto-approve/main/install.
 
    <img src="docs/images/install-load-unpacked.png" width="720" alt="拡張機能を読み込むボタンと読み込まれた拡張機能">
 
-4. 開いている muse.ai のタブを再読み込みし、ツールバーの拡張機能アイコンを押してオンになっていることを確認します。アイコンがツールバーにない場合は、パズルピースのアイコンからピン留めしてください。
+4. ツールバーの拡張機能アイコンを押してオンになっていることを確認します。アイコンがツールバーにない場合は、パズルピースのアイコンからピン留めしてください。
 
    <img src="docs/images/popup.png" width="300" alt="拡張機能のポップアップ">
 

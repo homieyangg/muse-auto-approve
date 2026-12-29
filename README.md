@@ -51,7 +51,7 @@ Run the same command again to update. Your folder and settings stay intact. Afte
 
    <img src="docs/images/install-load-unpacked.png" width="720" alt="Load unpacked button and the loaded extension">
 
-4. Reload any open muse.ai tabs, then click the toolbar icon to verify it is on. If it is hidden, open the puzzle piece icon and pin it.
+4. Click the toolbar icon to verify it is on. If it is hidden, open the puzzle piece icon and pin it.
 
    <img src="docs/images/popup.png" width="300" alt="Extension popup">
 
