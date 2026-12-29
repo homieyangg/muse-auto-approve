@@ -2,7 +2,7 @@
 
 上架前先跑 `./scripts/pack.sh`，上傳 `dist/muse-auto-approve-<version>.zip`。
 
-1.1.0、1.2.0 都沒有新增權限（還是只有 `storage`），新加的背景 service worker、設定頁、歡迎頁都不需要額外權限。
+1.1.0、1.2.0 都沒有新增權限（還是只有 `storage`），新加的背景 service worker、設定頁、歡迎頁都不需要額外權限。1.7.2 新增 `scripting`，用途見下方。
 
 ## 商店資訊
 
